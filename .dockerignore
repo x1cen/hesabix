@@ -1,0 +1,12 @@
+target/
+.git/
+.github/
+docs/
+plans/
+rust/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pem
+*.key

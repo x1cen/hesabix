@@ -1,0 +1,38 @@
+[package]
+name = "hesabix-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+argon2.workspace = true
+chrono.workspace = true
+gpui-kit = { workspace = true, optional = true }
+hesabix-core.workspace = true
+hesabix-local-db.workspace = true
+hesabix-proto.workspace = true
+hesabix-sync.workspace = true
+hex.workspace = true
+rand.workspace = true
+rust_decimal.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+desktop-ui = ["dep:gpui-kit", "hesabix-local-db/os-keyring"]
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true
+
+[lints]
+workspace = true

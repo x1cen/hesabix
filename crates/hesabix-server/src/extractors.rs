@@ -1,0 +1,155 @@
+//! Axum request extractors for `RequestMeta`, `AuthUser`, and `Tenant(TenantContext)`.
+
+use crate::error::AppError;
+use crate::state::AppState;
+use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
+use axum::http::request::Parts;
+use hesabix_auth::api_key::verify_api_key;
+use hesabix_auth::{AuthError, AuthPrincipal, TenantContext, resolve_tenant_context};
+use hesabix_core::ids::{BusinessId, SessionFamilyId};
+use hesabix_proto::i18n::Locale;
+use std::str::FromStr;
+use uuid::Uuid;
+
+/// Per-request correlation ID and negotiated locale.
+#[derive(Debug, Clone)]
+pub struct RequestMeta {
+    /// Correlation request ID.
+    pub request_id: String,
+    /// Negotiated locale (`fa` or `en`).
+    pub locale: Locale,
+}
+
+impl RequestMeta {
+    /// Extracts correlation ID and locale from request headers.
+    #[must_use]
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| Uuid::now_v7().to_string(), str::to_owned);
+        let accept = headers.get("accept-language").and_then(|v| v.to_str().ok());
+        Self {
+            request_id,
+            locale: Locale::from_accept_language(accept),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for RequestMeta {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self::from_headers(&parts.headers))
+    }
+}
+
+/// Authenticated caller extracted from `Authorization: Bearer <jwt>` or `X-API-Key: ak_...`.
+#[derive(Debug, Clone)]
+pub struct AuthUser {
+    /// Verified principal identity.
+    pub principal: AuthPrincipal,
+    /// Session family ID when authenticated via JWT (used by `/auth/logout`).
+    pub session_family_id: Option<SessionFamilyId>,
+    /// Request metadata.
+    pub meta: RequestMeta,
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let meta = RequestMeta::from_headers(&parts.headers);
+        if let Some(api_key) = parts
+            .headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let verified = verify_api_key(&state.db, api_key)
+                .await
+                .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
+            return Ok(Self {
+                principal: AuthPrincipal {
+                    user_id: verified.user_id,
+                    mcp_pinned_business_id: verified.pinned_business_id,
+                },
+                session_family_id: None,
+                meta,
+            });
+        }
+
+        let auth_hdr = parts
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                AppError::from_auth(AuthError::InvalidToken, &meta.request_id, meta.locale)
+            })?;
+        let token = auth_hdr.strip_prefix("Bearer ").ok_or_else(|| {
+            AppError::from_auth(AuthError::InvalidToken, &meta.request_id, meta.locale)
+        })?;
+        let claims = state
+            .jwt
+            .verify_access_token(token.trim())
+            .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
+
+        Ok(Self {
+            principal: AuthPrincipal {
+                user_id: claims.sub,
+                mcp_pinned_business_id: None,
+            },
+            session_family_id: Some(claims.sid),
+            meta,
+        })
+    }
+}
+
+/// Verified multi-tenant authorization extractor binding `X-Business-ID` (or MCP pin).
+#[derive(Debug, Clone)]
+pub struct Tenant {
+    /// Verified tenant context.
+    pub ctx: TenantContext,
+    /// Request metadata.
+    pub meta: RequestMeta,
+}
+
+impl FromRequestParts<AppState> for Tenant {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        let requested_biz = match parts
+            .headers
+            .get("x-business-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(BusinessId::from_str(raw).map_err(|_| {
+                AppError::from_auth(
+                    AuthError::Forbidden("invalid X-Business-ID UUID".to_owned()),
+                    &auth.meta.request_id,
+                    auth.meta.locale,
+                )
+            })?),
+            None => None,
+        };
+        let ctx = resolve_tenant_context(&state.db, &auth.principal, requested_biz, None)
+            .await
+            .map_err(|e| AppError::from_auth(e, &auth.meta.request_id, auth.meta.locale))?;
+        Ok(Self {
+            ctx,
+            meta: auth.meta,
+        })
+    }
+}

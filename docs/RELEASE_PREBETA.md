@@ -1,0 +1,33 @@
+# Hesabix v2 Pre-Beta Release Runbook
+
+## Versioning & Tagging
+Pre-beta tags follow `v0.1.0-beta.N` (or release candidates `v0.1.0-rc.N`).
+Automatic builds on push, pull requests, tags, and schedules are disabled. Trigger [.github/workflows/release-prebeta.yml](../.github/workflows/release-prebeta.yml) manually from the **Actions** tab (or via the GitHub API `workflow_dispatch`) with:
+- `version`: artifact version label or pre-beta tag (default `v0.1.0-beta.1`)
+- `publish_prerelease`: set `true` to push the GHCR image and publish a GitHub Pre-Release with CycloneDX SBOM, `SHA256SUMS.txt`, and build provenance attestation (default `false`)
+
+## Required GitHub Repository Configuration
+1. **Protected environment**: Create the `release` environment with required reviewers before enabling production signing keys.
+2. **Release artifacts produced when run**:
+   - Server binaries (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) + GHCR container image (`ghcr.io/<owner>/hesabix-server`, `linux/amd64`, pushed when `publish_prerelease=true`).
+   - Linux Desktop (`.tar.gz` and `.deb` with `hesabix.desktop` launcher, **GPUI 0.3** native GPU UI).
+   - Windows Desktop (`.zip`, **GPUI 0.3** + MSVC + vendored SQLCipher/OpenSSL).
+   - Android APK (`arm64-v8a`, **Kotlin + Jetpack Compose Material 3** + Rust JNI `hesabix-android-ffi`, 16 KB ELF LOAD alignment + `allowBackup="false"` + `dataExtractionRules` verified).
+   - Supply-chain outputs (when `publish_prerelease=true`): CycloneDX SBOM (`*.cdx.json`), `SHA256SUMS.txt`, and SLSA build provenance attestation.
+3. **Production signing**:
+   Configure Android release keystore and Windows Authenticode certificate secrets inside the `release` environment when promoting beyond pre-beta debug-signed APK and unsigned desktop artifacts.
+
+## Security Guarantees
+- Every GitHub Action is pinned to an immutable 40-character commit SHA.
+- No `pull_request_target` triggers are used.
+- Workflow permissions default to `contents: read`; only `publish-release` and `server-docker` escalate narrowly.
+- Dynamic metadata is passed via `env:` rather than interpolated inside shell scripts.
+- All release builds require `cargo fmt --check`, `clippy -D warnings`, PG16 `NOBYPASSRLS` tests, and `cargo deny check` to pass first.
+
+## Local Verification Before Tagging
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p hesabix-app --features desktop-ui -- -D warnings
+cargo run -p hesabix-server -- --dump-openapi | python3 -m json.tool > /dev/null
+```

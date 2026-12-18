@@ -1,0 +1,449 @@
+name: Pre-Beta Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Artifact version label or pre-beta tag (e.g. v0.1.0-beta.1)"
+        required: false
+        default: "v0.1.0-beta.1"
+        type: string
+      publish_prerelease:
+        description: "Push GHCR image and publish GitHub Pre-Release with SBOM & provenance"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-prebeta-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  server-linux:
+    name: Server (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev lld
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: server-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Build release server binary
+        run: cargo build --release --locked -p hesabix-server --target "$TARGET"
+
+      - name: Package tarball
+        run: |
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          mkdir -p dist/pkg
+          cp "target/$TARGET/release/hesabix-server" dist/pkg/
+          cp LICENSE dist/pkg/
+          tar -C dist/pkg -czf "dist/hesabix-server-${SAFE_VER}-${TARGET}.tar.gz" hesabix-server LICENSE
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  server-docker:
+    name: Server Container Image (GHCR)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_OWNER: ${{ github.repository_owner }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Compute lowercase image repository
+        id: repo
+        run: |
+          LOWER_OWNER="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          SAFE_TAG="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          echo "name=ghcr.io/${LOWER_OWNER}/hesabix-server" >> "$GITHUB_OUTPUT"
+          echo "tag=${SAFE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: inputs.publish_prerelease == true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: ${{ inputs.publish_prerelease == true }}
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ steps.repo.outputs.name }}:${{ steps.repo.outputs.tag }}
+            ${{ steps.repo.outputs.name }}:prebeta
+
+  desktop-linux:
+    name: Linux Desktop (.deb & .tar.gz)
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GPUI Linux dependencies and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libdbus-1-dev dpkg-dev lld \
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libzstd-dev libasound2-dev libvulkan1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: desktop-linux
+          cache-on-failure: true
+
+      - name: Build Linux desktop app
+        run: cargo build --release --locked -p hesabix-app --features desktop-ui
+
+      - name: Package .tar.gz and .deb
+        run: |
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          mkdir -p dist/tarball
+          cp target/release/hesabix-app dist/tarball/
+          cp packaging/linux/hesabix.desktop dist/tarball/
+          cp LICENSE dist/tarball/
+          tar -C dist/tarball -czf "dist/hesabix-desktop-${SAFE_VER}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop LICENSE
+
+          DEB_VER="$(printf '%s' "${VERSION#v}" | tr '/_' '..' | tr -cd '0-9A-Za-z.+~-')"
+          case "$DEB_VER" in
+            [0-9]*) ;;
+            *) DEB_VER="0.1.0~${DEB_VER}" ;;
+          esac
+          PKG="dist/deb/hesabix_${DEB_VER}_amd64"
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications"
+          cp target/release/hesabix-app "$PKG/usr/bin/hesabix-app"
+          cp packaging/linux/hesabix.desktop "$PKG/usr/share/applications/hesabix.desktop"
+          chmod 0755 "$PKG/usr/bin/hesabix-app"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: hesabix
+          Version: ${DEB_VER}
+          Section: office
+          Priority: optional
+          Architecture: amd64
+          Depends: libfontconfig1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1, libdbus-1-3
+          Maintainer: Hesabix Team
+          Description: Offline-first pure-Rust accounting application (GPUI native desktop)
+          EOF
+          dpkg-deb --build "$PKG" "dist/hesabix_${DEB_VER}_amd64.deb"
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+
+  desktop-windows:
+    name: Windows Desktop (MSVC)
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache Strawberry Perl and NASM
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            C:\Strawberry
+            C:\Program Files\NASM
+          key: win-perl-nasm-v1
+
+      - name: Install Perl & NASM for vendored SQLCipher OpenSSL build
+        shell: pwsh
+        run: |
+          if ((Test-Path "C:\Strawberry\perl\bin\perl.exe") -and (Test-Path "C:\Program Files\NASM\nasm.exe")) {
+            Write-Host "Using cached Strawberry Perl and NASM."
+          } else {
+            choco install -y strawberryperl nasm --no-progress
+          }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: desktop-windows
+          cache-on-failure: true
+
+      - name: Build Windows desktop binary
+        shell: pwsh
+        run: |
+          $env:Path = "C:\Strawberry\perl\bin;C:\Program Files\NASM;$env:Path"
+          cargo build --release --locked -p hesabix-app --features desktop-ui --target x86_64-pc-windows-msvc
+
+      - name: Package Windows ZIP archive
+        shell: pwsh
+        run: |
+          $SafeVer = $env:VERSION -replace '[/ ]', '_'
+          New-Item -ItemType Directory -Force -Path dist/win | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/hesabix-app.exe dist/win/
+          Copy-Item LICENSE dist/win/
+          Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$SafeVer-x86_64-windows.zip" -Force
+
+      - name: Upload Windows desktop artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-x86_64
+          path: dist/*.zip
+
+  mobile-android:
+    name: Android App APK (Kotlin Jetpack Compose + Rust JNI)
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      ANDROID_NDK_VERSION: "27.2.12479018"
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.workers.max=4"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Resolve Android SDK path
+        id: android-sdk
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK_DIR="${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+          echo "root=${SDK_ROOT}" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Cache Android NDK, platform 35, and build-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.root }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+            ${{ steps.android-sdk.outputs.root }}/platforms/android-35
+            ${{ steps.android-sdk.outputs.root }}/build-tools/35.0.0
+            ${{ steps.android-sdk.outputs.root }}/licenses
+          key: android-sdk-${{ env.ANDROID_NDK_VERSION }}-api35-v1
+
+      - name: Install Android NDK r27, platform 35, and build-tools
+        run: |
+          if [ -d "${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" ] \
+            && [ -d "${ANDROID_HOME}/platforms/android-35" ] \
+            && [ -d "${ANDROID_HOME}/build-tools/35.0.0" ] \
+            && [ -d "${ANDROID_HOME}/licenses" ]; then
+            echo "Using cached Android NDK r27, platform 35, and build-tools 35.0.0."
+          else
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager "ndk;${ANDROID_NDK_VERSION}" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -d "${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          test -d "${ANDROID_HOME}/platforms/android-35"
+          test -d "${ANDROID_HOME}/build-tools/35.0.0"
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mobile-android-jni-arm64
+          cache-on-failure: true
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-ndk
+
+      - name: Set up Gradle 8.11.1 with build caching
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: false
+
+      - name: Verify AndroidManifest hardening controls
+        run: |
+          MANIFEST="apps/android/app/src/main/AndroidManifest.xml"
+          grep -q 'android:allowBackup="false"' "$MANIFEST"
+          grep -q 'android:fullBackupContent="false"' "$MANIFEST"
+          grep -q 'android:dataExtractionRules="@xml/data_extraction_rules"' "$MANIFEST"
+          grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST"
+          grep -q 'android:supportsRtl="true"' "$MANIFEST"
+
+      - name: Build Rust JNI library (16 KB page-aligned) and Kotlin Jetpack Compose APK
+        run: |
+          mkdir -p apps/android/app/src/main/jniLibs dist
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
+            cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
+
+          (
+            cd apps/android
+            gradle assembleDebug --no-daemon --parallel --build-cache
+          )
+
+          APK_SRC="apps/android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_SRC"
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          APK_DEST="dist/hesabix-android-${SAFE_VER}-arm64-v8a.apk"
+          cp "$APK_SRC" "$APK_DEST"
+          ls -lh "$APK_DEST"
+
+          # Post-build APK hardening & 16 KB page alignment verification for every native library
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          unzip -q "$APK_DEST" -d "$VERIFY_DIR"
+          test -f "$VERIFY_DIR/classes.dex"
+          test -f "$VERIFY_DIR/AndroidManifest.xml"
+          test -f "$VERIFY_DIR/res/xml/data_extraction_rules.xml"
+          test -f "$VERIFY_DIR/lib/arm64-v8a/libhesabix_android_ffi.so"
+          SO_COUNT=0
+          for so in "$VERIFY_DIR"/lib/*/*.so; do
+            test -f "$so"
+            SO_COUNT=$((SO_COUNT + 1))
+            readelf -lW "$so"
+            ALIGNS="$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')"
+            test -n "$ALIGNS"
+            for align in $ALIGNS; do
+              align_dec=$((align))
+              echo "Verified ${so} PT_LOAD align=${align} (${align_dec} bytes)"
+              if [ "$align_dec" -lt 16384 ]; then
+                echo "ERROR: ${so} PT_LOAD alignment ${align} (${align_dec} bytes) < 16384" >&2
+                exit 1
+              fi
+            done
+          done
+          test "$SO_COUNT" -ge 1
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "$APK_DEST" | head -n 20
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-android-arm64
+          path: dist/*.apk
+
+  publish-release:
+    name: Publish Pre-Beta Release with SBOM & Attestation
+    if: inputs.publish_prerelease == true
+    needs: [server-linux, desktop-linux, desktop-windows, mobile-android]
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate CycloneDX SBOM and SHA256 checksums
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --all
+          find . -maxdepth 4 -name '*.cdx.json' ! -path './release-assets/*' -exec cp {} release-assets/ \;
+          test -n "$(find release-assets -name '*.cdx.json' -print -quit)"
+          (cd release-assets && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          ls -la release-assets
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish GitHub Pre-Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          tag_name: ${{ inputs.version || 'v0.1.0-beta.1' }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          generate_release_notes: true
+          files: release-assets/*

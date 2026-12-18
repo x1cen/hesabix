@@ -1,0 +1,16 @@
+/target
+**/*.db
+**/*.db-wal
+**/*.db-shm
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.pem
+*.key
+dist/
+bundle/
+.sqlx/tmp/
