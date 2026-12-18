@@ -9,6 +9,7 @@ members = [
     "crates/hesabix-local-db",
     "crates/hesabix-sync",
     "crates/hesabix-app",
+    "crates/hesabix-android-ffi",
     "crates/hesabix-plugin-sdk",
 ]
 
@@ -26,6 +27,7 @@ hesabix-auth = { path = "crates/hesabix-auth", version = "0.1.0-beta.1" }
 hesabix-db-pg = { path = "crates/hesabix-db-pg", version = "0.1.0-beta.1" }
 hesabix-local-db = { path = "crates/hesabix-local-db", version = "0.1.0-beta.1" }
 hesabix-sync = { path = "crates/hesabix-sync", version = "0.1.0-beta.1" }
+hesabix-app = { path = "crates/hesabix-app", version = "0.1.0-beta.1" }
 hesabix-plugin-sdk = { path = "crates/hesabix-plugin-sdk", version = "0.1.0-beta.1" }
 
 # Async / HTTP / Middleware
@@ -70,8 +72,11 @@ zeroize = { version = "1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
-# UI (Dioxus 0.7 Wry/System WebView — NO native/Blitz renderer)
-dioxus = { version = "0.7", default-features = false, features = ["router", "minimal"] }
+# Desktop UI (GPUI 0.3 via gpui-kit 1.0 — native 120 FPS GPU rendering, zero WebView)
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+
+# Android JNI FFI bridge (used exclusively by crates/hesabix-android-ffi)
+jni = "0.21"
 
 # Testing
 proptest = "1"

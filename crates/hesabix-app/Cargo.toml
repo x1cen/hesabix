@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 argon2.workspace = true
 chrono.workspace = true
-dioxus = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
 hesabix-core.workspace = true
 hesabix-local-db.workspace = true
 hesabix-proto.workspace = true
@@ -25,13 +25,11 @@ tracing.workspace = true
 uuid.workspace = true
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [features]
 default = []
-ui = ["dep:dioxus"]
-desktop-ui = ["ui", "dioxus/desktop", "hesabix-local-db/os-keyring"]
-mobile = ["ui", "dioxus/mobile"]
+desktop-ui = ["dep:gpui-kit", "hesabix-local-db/os-keyring"]
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true

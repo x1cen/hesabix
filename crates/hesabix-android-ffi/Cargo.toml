@@ -1,0 +1,37 @@
+[package]
+name = "hesabix-android-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chrono.workspace = true
+hesabix-app.workspace = true
+hesabix-core.workspace = true
+hesabix-local-db.workspace = true
+hesabix-proto.workspace = true
+hesabix-sync.workspace = true
+jni.workspace = true
+rust_decimal.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[lints.rust]
+# Required solely for #[unsafe(no_mangle)] JNI entrypoints in Rust Edition 2024.
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"

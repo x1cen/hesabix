@@ -1,11 +1,13 @@
-//! Pure-Rust Dioxus 0.7 Wry/WebView cross-platform client library for Android, Windows, and Linux.
+//! Pure-Rust client core & GPUI 0.3 desktop UI shell (`hesabix-app`).
 //!
-//! Uses system WebView rendering (`dir="rtl"`, CSS logical properties) — never experimental Blitz (`R-20`).
+//! Builds headlessly by default (consumed by `hesabix-android-ffi` for the native
+//! Kotlin + Jetpack Compose Android app) and enables the native 120 FPS GPU-accelerated
+//! GPUI desktop shell for Linux and Windows via `--features desktop-ui`.
 
 #![forbid(unsafe_code)]
 
 pub mod lock;
 pub mod security;
-#[cfg(feature = "ui")]
+#[cfg(feature = "desktop-ui")]
 pub mod ui;
 pub mod viewmodels;

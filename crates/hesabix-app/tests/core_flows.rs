@@ -64,9 +64,10 @@ fn offline_core_flows_pin_and_security_controls() -> Result<(), Box<dyn std::err
     assert!(escape_csv_cell("=1+1").starts_with("\"'="));
 
     // Verify Android manifest hardening directly on disk (S5 I3).
-    let manifest = std::fs::read_to_string("android/AndroidManifest.xml")?;
+    let manifest = std::fs::read_to_string("../../apps/android/app/src/main/AndroidManifest.xml")?;
     assert!(manifest.contains("android:allowBackup=\"false\""));
     assert!(manifest.contains("android:fullBackupContent=\"false\""));
+    assert!(manifest.contains("android:dataExtractionRules=\"@xml/data_extraction_rules\""));
     assert!(manifest.contains("android:usesCleartextTraffic=\"false\""));
     assert!(manifest.contains("android:supportsRtl=\"true\""));
 

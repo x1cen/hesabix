@@ -27,12 +27,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install system libraries for WebKit2GTK
+      - name: Install system libraries for GPUI (Wayland/X11/Vulkan/Fontconfig)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libssl-dev libdbus-1-dev lld \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libzstd-dev libasound2-dev libvulkan1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -52,10 +53,8 @@ jobs:
       - name: Clippy workspace (all targets)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Lint Dioxus desktop and mobile UI features
-        run: |
-          cargo clippy -p hesabix-app --features desktop-ui -- -D warnings
-          cargo clippy -p hesabix-app --features mobile -- -D warnings
+      - name: Lint GPUI desktop UI feature
+        run: cargo clippy -p hesabix-app --features desktop-ui -- -D warnings
 
   test-pg16:
     name: Test Workspace (PostgreSQL 16 NOBYPASSRLS)
