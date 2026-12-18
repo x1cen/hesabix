@@ -10,9 +10,9 @@ Automatic builds on push, pull requests, tags, and schedules are disabled. Trigg
 1. **Protected environment**: Create the `release` environment with required reviewers before enabling production signing keys.
 2. **Release artifacts produced when run**:
    - Server binaries (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) + GHCR container image (`ghcr.io/<owner>/hesabix-server`, `linux/amd64`, pushed when `publish_prerelease=true`).
-   - Linux Desktop (`.tar.gz` and `.deb` with `hesabix.desktop` launcher, **GPUI 0.3** native GPU UI).
-   - Windows Desktop (`.zip`, **GPUI 0.3** + MSVC + vendored SQLCipher/OpenSSL).
-   - Android APK (`arm64-v8a`, **Kotlin + Jetpack Compose Material 3** + Rust JNI `hesabix-android-ffi`, 16 KB ELF LOAD alignment + `allowBackup="false"` + `dataExtractionRules` verified).
+   - Linux Desktop (`.tar.gz` and `.deb` with `hesabix.desktop` launcher, hicolor SVG/256px PNG icons, **GPUI 0.3** native GPU UI, bundled **`GheychiFa`** Persian/Latin font).
+   - Windows Desktop (`.zip`, **GPUI 0.3** + MSVC + embedded multi-res `hesabix.ico` resource ID 1 + bundled **`GheychiFa`** font + vendored SQLCipher/OpenSSL).
+   - Android APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` splits, **Kotlin + Jetpack Compose Material 3** + Rust JNI `hesabix-android-ffi`, Adaptive + Monochrome Material You icons, bundled **`GheychiFa`** font, 16 KB ELF LOAD alignment verified on 64-bit ABIs, `allowBackup="false"` + `dataExtractionRules` + `apksigner` verified).
    - Supply-chain outputs (when `publish_prerelease=true`): CycloneDX SBOM (`*.cdx.json`), `SHA256SUMS.txt`, and SLSA build provenance attestation.
 3. **Android release signing & Windows Authenticode**:
    - The 4 Android PKCS#12 release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are configured as GitHub Repository Actions Secrets, producing an R8-minified, v2/v3-signed release APK verified with `apksigner` and `aapt2 dump xmltree`.

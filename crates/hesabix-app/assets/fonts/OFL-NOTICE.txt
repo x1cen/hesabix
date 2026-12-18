@@ -1,0 +1,19 @@
+Hesabix Bundled Persian/Latin UI Fonts (GheychiFa)
+==================================================
+
+GheychiFa-Regular.ttf and GheychiFa-SemiBold.ttf combine:
+
+- Vazirmatn (Regular & SemiBold) — Copyright (c) 2015-2023, Saber Rastikerdar
+  Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+  https://github.com/rastikerdar/vazirmatn
+
+- Plus Jakarta Sans (Regular & SemiBold) — Copyright (c) 2020, Tokotype
+  Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+  https://github.com/tokotype/PlusJakartaSans
+
+Merged Persian + Latin font files packaged as `GheychiFa` are sourced from:
+https://github.com/MahdiyarGHD/GheychiApp (tools/merge_fonts.py).
+
+Per SIL Open Font License 1.1, both font files are bundled separately as data
+assets for displaying Hesabix's Persian/English UI and may be used, studied,
+modified, and redistributed under the terms of the OFL-1.1 license.

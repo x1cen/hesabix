@@ -15,11 +15,12 @@ use crate::viewmodels::{
 use chrono::Utc;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, TaskExt as _, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    SharedString, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, rgb, size,
 };
 use hesabix_core::calendar::{CalendarType, JalaliDate};
 use hesabix_core::entities::PersonType;
@@ -36,7 +37,13 @@ use hesabix_sync::client::HttpSyncClient;
 use hesabix_sync::conflicts::export_conflict_bundle;
 use hesabix_sync::engine::run_sync_cycle;
 use secrecy::SecretString;
+use std::borrow::Cow;
 use std::path::PathBuf;
+
+const APP_FONT_FAMILY: &str = "Gheychi Fa";
+const APP_FONT_FAMILY_SEMIBOLD: &str = "Gheychi Fa SemiBold";
+const FONT_GHEYCHI_FA_REGULAR: &[u8] = include_bytes!("../assets/fonts/GheychiFa-Regular.ttf");
+const FONT_GHEYCHI_FA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/GheychiFa-SemiBold.ttf");
 
 const NAV_SCREENS: [AppScreen; 11] = [
     AppScreen::Dashboard,
@@ -110,10 +117,22 @@ pub fn run_desktop_app() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            if let Err(err) = cx.text_system().add_fonts(vec![
+                Cow::Borrowed(FONT_GHEYCHI_FA_REGULAR),
+                Cow::Borrowed(FONT_GHEYCHI_FA_SEMIBOLD),
+            ]) {
+                tracing::warn!(error = %err, "failed to register bundled GheychiFa fonts");
+            }
+            Theme::global_mut(cx).font_family = SharedString::from(APP_FONT_FAMILY);
             let bounds = Bounds::centered(None, size(px(1240.0), px(820.0)), cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    app_id: Some("hesabix".to_owned()),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(SharedString::from("Hesabix — حسابیکس")),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
                 cx,
@@ -1132,7 +1151,13 @@ impl Render for HesabixDesktopApp {
                 .gap_3()
                 .bg(bg)
                 .text_color(fg)
-                .child(div().text_2xl().child(MessageKey::AppTitle.text(locale)))
+                .font_family(APP_FONT_FAMILY)
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_family(APP_FONT_FAMILY_SEMIBOLD)
+                        .child(MessageKey::AppTitle.text(locale)),
+                )
                 .child(div().w(px(320.0)).child(Input::new(&self.pin_unlock_input)))
                 .child(
                     Button::new("unlock-btn")
@@ -1157,6 +1182,7 @@ impl Render for HesabixDesktopApp {
             .child(
                 div()
                     .text_lg()
+                    .font_family(APP_FONT_FAMILY_SEMIBOLD)
                     .text_color(rgb(0x14b8a6))
                     .pb_2()
                     .child(MessageKey::AppTitle.text(locale)),
@@ -1327,7 +1353,12 @@ impl Render for HesabixDesktopApp {
                 )
             });
 
-        let root = div().flex().size_full().bg(bg).text_color(fg);
+        let root = div()
+            .flex()
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .font_family(APP_FONT_FAMILY);
         let root = if is_rtl {
             root.flex_row_reverse()
         } else {
@@ -1340,10 +1371,22 @@ impl Render for HesabixDesktopApp {
 
 #[cfg(test)]
 mod tests {
-    use super::default_data_dir;
+    use super::{FONT_GHEYCHI_FA_REGULAR, FONT_GHEYCHI_FA_SEMIBOLD, default_data_dir};
 
     #[test]
     fn default_data_dir_is_non_empty() {
         assert!(!default_data_dir().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn bundled_gheychi_fa_fonts_are_valid_ttf() {
+        for bytes in [FONT_GHEYCHI_FA_REGULAR, FONT_GHEYCHI_FA_SEMIBOLD] {
+            assert!(
+                bytes.len() > 100_000,
+                "unexpected font size: {}",
+                bytes.len()
+            );
+            assert_eq!(bytes.get(0..4), Some([0x00, 0x01, 0x00, 0x00].as_slice()));
+        }
     }
 }

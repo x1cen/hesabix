@@ -161,8 +161,10 @@ jobs:
           mkdir -p dist/tarball
           cp target/release/hesabix-app dist/tarball/
           cp packaging/linux/hesabix.desktop dist/tarball/
+          cp packaging/icons/hesabix.svg dist/tarball/
+          cp packaging/linux/hesabix-256.png dist/tarball/hesabix.png
           cp LICENSE dist/tarball/
-          tar -C dist/tarball -czf "dist/hesabix-desktop-${SAFE_VER}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop LICENSE
+          tar -C dist/tarball -czf "dist/hesabix-desktop-${SAFE_VER}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop hesabix.svg hesabix.png LICENSE
 
           DEB_VER="$(printf '%s' "${VERSION#v}" | tr '/_' '..' | tr -cd '0-9A-Za-z.+~-')"
           case "$DEB_VER" in
@@ -170,9 +172,13 @@ jobs:
             *) DEB_VER="0.1.0~${DEB_VER}" ;;
           esac
           PKG="dist/deb/hesabix_${DEB_VER}_amd64"
-          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications"
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" \
+            "$PKG/usr/share/icons/hicolor/scalable/apps" \
+            "$PKG/usr/share/icons/hicolor/256x256/apps"
           cp target/release/hesabix-app "$PKG/usr/bin/hesabix-app"
           cp packaging/linux/hesabix.desktop "$PKG/usr/share/applications/hesabix.desktop"
+          cp packaging/icons/hesabix.svg "$PKG/usr/share/icons/hicolor/scalable/apps/hesabix.svg"
+          cp packaging/linux/hesabix-256.png "$PKG/usr/share/icons/hicolor/256x256/apps/hesabix.png"
           chmod 0755 "$PKG/usr/bin/hesabix-app"
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: hesabix
@@ -244,6 +250,7 @@ jobs:
           $SafeVer = $env:VERSION -replace '[/ ]', '_'
           New-Item -ItemType Directory -Force -Path dist/win | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/hesabix-app.exe dist/win/
+          Copy-Item packaging/windows/hesabix.ico dist/win/
           Copy-Item LICENSE dist/win/
           Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$SafeVer-x86_64-windows.zip" -Force
 
@@ -254,7 +261,7 @@ jobs:
           path: dist/*.zip
 
   mobile-android:
-    name: Android App APK (Kotlin Jetpack Compose + Rust JNI)
+    name: Android App APKs (Kotlin Compose + Rust JNI Multi-ABI)
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
@@ -313,12 +320,12 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.100.1"
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: mobile-android-jni-arm64
+          shared-key: mobile-android-jni-multiabi
           cache-on-failure: true
 
       - name: Install cargo-ndk
@@ -340,8 +347,10 @@ jobs:
           grep -q 'android:dataExtractionRules="@xml/data_extraction_rules"' "$MANIFEST"
           grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST"
           grep -q 'android:supportsRtl="true"' "$MANIFEST"
+          grep -q 'android:icon="@mipmap/ic_launcher"' "$MANIFEST"
+          grep -q 'android:roundIcon="@mipmap/ic_launcher_round"' "$MANIFEST"
 
-      - name: Build Rust JNI library (16 KB page-aligned) and Kotlin Jetpack Compose APK
+      - name: Build multi-ABI Rust JNI libraries and Kotlin Jetpack Compose APKs
         env:
           PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -359,7 +368,8 @@ jobs:
 
           mkdir -p apps/android/app/src/main/jniLibs dist
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
-            cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
+          CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
+            cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
 
           SIGNED_RELEASE=0
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] \
@@ -375,71 +385,86 @@ jobs:
               cd apps/android
               gradle assembleRelease --no-daemon --parallel --build-cache
             )
-            APK_SRC="apps/android/app/build/outputs/apk/release/app-release.apk"
+            APK_DIR="apps/android/app/build/outputs/apk/release"
+            APK_VARIANT="release"
           elif [ "$PUBLISH_PRERELEASE" = "true" ]; then
             echo "ERROR: Android release signing secrets are required when publish_prerelease=true" >&2
             exit 1
           else
-            echo "Signing secrets not configured; falling back to unsigned/debug dry-run APK."
+            echo "Signing secrets not configured; falling back to unsigned/debug dry-run APKs."
             (
               cd apps/android
               gradle assembleDebug --no-daemon --parallel --build-cache
             )
-            APK_SRC="apps/android/app/build/outputs/apk/debug/app-debug.apk"
+            APK_DIR="apps/android/app/build/outputs/apk/debug"
+            APK_VARIANT="debug"
           fi
 
-          test -f "$APK_SRC"
           SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
-          APK_DEST="dist/hesabix-android-${SAFE_VER}-arm64-v8a.apk"
-          cp "$APK_SRC" "$APK_DEST"
-          ls -lh "$APK_DEST"
-
-          # Post-build APK hardening & 16 KB page alignment verification for every native library
           VERIFY_DIR="$(mktemp -d)"
-          unzip -q "$APK_DEST" -d "$VERIFY_DIR"
-          test -f "$VERIFY_DIR/classes.dex"
-          test -f "$VERIFY_DIR/AndroidManifest.xml"
-          test -f "$VERIFY_DIR/lib/arm64-v8a/libhesabix_android_ffi.so"
-
           AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
           APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
-          MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK_DEST" --file AndroidManifest.xml)"
-          printf '%s\n' "$MANIFEST_TREE" | grep -E 'allowBackup|dataExtractionRules|usesCleartextTraffic|debuggable' || true
-          printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:allowBackup.*=(false|\(type 0x12\)0x0)'
-          printf '%s\n' "$MANIFEST_TREE" | grep -q 'android:dataExtractionRules'
-          printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:usesCleartextTraffic.*=(false|\(type 0x12\)0x0)'
-          if [ "$SIGNED_RELEASE" -eq 1 ]; then
-            if printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:debuggable.*=(true|\(type 0x12\)0xffffffff)'; then
-              echo "ERROR: release APK must not have android:debuggable=true" >&2
-              exit 1
-            fi
-            "$APKSIGNER" verify --verbose --print-certs "$APK_DEST"
-          fi
 
-          SO_COUNT=0
-          for so in "$VERIFY_DIR"/lib/*/*.so; do
-            test -f "$so"
-            SO_COUNT=$((SO_COUNT + 1))
-            readelf -lW "$so"
-            ALIGNS="$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')"
-            test -n "$ALIGNS"
-            for align in $ALIGNS; do
-              align_dec=$((align))
-              echo "Verified ${so} PT_LOAD align=${align} (${align_dec} bytes)"
-              if [ "$align_dec" -lt 16384 ]; then
-                echo "ERROR: ${so} PT_LOAD alignment ${align} (${align_dec} bytes) < 16384" >&2
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            APK_SRC="${APK_DIR}/app-${abi}-${APK_VARIANT}.apk"
+            test -f "$APK_SRC"
+            APK_DEST="dist/hesabix-android-${SAFE_VER}-${abi}.apk"
+            cp "$APK_SRC" "$APK_DEST"
+            ls -lh "$APK_DEST"
+
+            OUT_DIR="${VERIFY_DIR}/${abi}"
+            mkdir -p "$OUT_DIR"
+            unzip -q "$APK_DEST" -d "$OUT_DIR"
+            test -f "$OUT_DIR/classes.dex"
+            test -f "$OUT_DIR/AndroidManifest.xml"
+
+            MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK_DEST" --file AndroidManifest.xml)"
+            printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:allowBackup.*=(false|\(type 0x12\)0x0)'
+            printf '%s\n' "$MANIFEST_TREE" | grep -q 'android:dataExtractionRules'
+            printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:usesCleartextTraffic.*=(false|\(type 0x12\)0x0)'
+            if [ "$SIGNED_RELEASE" -eq 1 ]; then
+              if printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:debuggable.*=(true|\(type 0x12\)0xffffffff)'; then
+                echo "ERROR: release APK ${abi} must not have android:debuggable=true" >&2
                 exit 1
               fi
-            done
-          done
-          test "$SO_COUNT" -ge 1
-          "$AAPT2" dump badging "$APK_DEST" | head -n 20
-          "$AAPT2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
+              "$APKSIGNER" verify --verbose --print-certs "$APK_DEST"
+            fi
 
-      - name: Upload Android APK artifact
+            SO_COUNT=0
+            for so in "$OUT_DIR"/lib/*/*.so; do
+              test -f "$so"
+              SO_COUNT=$((SO_COUNT + 1))
+              ALIGNS="$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')"
+              test -n "$ALIGNS"
+              case "$so" in
+                */arm64-v8a/*|*/x86_64/*)
+                  for align in $ALIGNS; do
+                    align_dec=$((align))
+                    echo "Verified 64-bit ${abi}: ${so} PT_LOAD align=${align} (${align_dec} bytes)"
+                    if [ "$align_dec" -lt 16384 ]; then
+                      echo "ERROR: ${so} PT_LOAD alignment ${align} (${align_dec} bytes) < 16384" >&2
+                      exit 1
+                    fi
+                  done
+                  ;;
+                */armeabi-v7a/*)
+                  echo "Verified 32-bit ${abi}: ${so} LOAD segments present"
+                  ;;
+              esac
+            done
+
+            if [ "$abi" = "universal" ]; then
+              test "$SO_COUNT" -eq 3
+            else
+              test "$SO_COUNT" -eq 1
+            fi
+            "$AAPT2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
+          done
+
+      - name: Upload Android APK artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mobile-android-arm64
+          name: mobile-android-apks
           path: dist/*.apk
 
   publish-release:

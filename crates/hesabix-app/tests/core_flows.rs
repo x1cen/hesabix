@@ -70,6 +70,17 @@ fn offline_core_flows_pin_and_security_controls() -> Result<(), Box<dyn std::err
     assert!(manifest.contains("android:dataExtractionRules=\"@xml/data_extraction_rules\""));
     assert!(manifest.contains("android:usesCleartextTraffic=\"false\""));
     assert!(manifest.contains("android:supportsRtl=\"true\""));
+    assert!(manifest.contains("android:icon=\"@mipmap/ic_launcher\""));
+    assert!(manifest.contains("android:roundIcon=\"@mipmap/ic_launcher_round\""));
+
+    for asset in [
+        "../../packaging/icons/hesabix.svg",
+        "../../packaging/windows/hesabix.ico",
+        "../../packaging/linux/hesabix-256.png",
+    ] {
+        let meta = std::fs::metadata(asset)?;
+        assert!(meta.len() > 0, "expected non-empty icon asset: {asset}");
+    }
 
     // Offline product creation, manual journal balance validation & CSV formula neutralization.
     let (_prod_id, prod_op) = hesabix_app::viewmodels::action_create_product_offline(

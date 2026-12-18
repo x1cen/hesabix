@@ -7,8 +7,8 @@ Hesabix v2 is a greenfield, **offline-first accounting platform** rewritten from
 ## Key Architecture Highlights
 
 - **Pure-Rust Server Stack**: Axum 0.8 + `sqlx-core`/`sqlx-postgres` 0.8.6 (PostgreSQL 16 with `FORCE ROW LEVEL SECURITY` and `NOBYPASSRLS`, zero `sqlx-sqlite`/`sqlx-mysql`/`rsa`), pure **Argon2id** + Ed25519 JWT auth, DNS-pinning SSRF egress guard, stripped ThinLTO release binary (~7.5 MB).
-- **Native GPUI 0.3 Desktop (`https://gpui.rs/`)**: Linux (Wayland/X11 + Vulkan) and Windows (Direct3D 11 + DirectWrite) desktop apps built with `gpui-kit 1.0` (`--features desktop-ui`, zero WebView / WebKit2GTK), supporting up to **120 FPS** GPU rendering, Persian RTL (`dir="rtl"`), English LTR, Jalali calendar, and `MC = OFF` single-currency mode.
-- **Native Android App (`apps/android/`)**: Built with **Kotlin + Jetpack Compose Material 3** backed by a dedicated panic-safe Rust JNI bridge (`crates/hesabix-android-ffi/`), `ConnectivityManager.NetworkCallback` auto-sync on reconnect, and hardened manifest (`allowBackup="false"`, `fullBackupContent="false"`, `dataExtractionRules`, `usesCleartextTraffic="false"`, uncompressed 16 KB page-aligned native libraries).
+- **Native GPUI 0.3 Desktop (`https://gpui.rs/`)**: Linux (Wayland/X11 + Vulkan) and Windows (Direct3D 11 + DirectWrite) desktop apps built with `gpui-kit 1.0` (`--features desktop-ui`, zero WebView / WebKit2GTK), supporting up to **120 FPS** GPU rendering, bundled **`GheychiFa`** Persian/Latin UI font (Vazirmatn + Plus Jakarta Sans, SIL OFL 1.1), cross-platform app icons (Linux hicolor SVG/PNG + Windows embedded multi-res `.ico`), Persian RTL (`dir="rtl"`), English LTR, Jalali calendar, and `MC = OFF` single-currency mode.
+- **Native Android App (`apps/android/`)**: Built with **Kotlin + Jetpack Compose Material 3** backed by a dedicated panic-safe Rust JNI bridge (`crates/hesabix-android-ffi/`), multi-ABI APK splits (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal`), Adaptive + Monochrome Material You app icons, bundled **`GheychiFa`** typography, `ConnectivityManager.NetworkCallback` auto-sync on reconnect, and hardened manifest (`allowBackup="false"`, `fullBackupContent="false"`, `dataExtractionRules`, `usesCleartextTraffic="false"`, uncompressed 16 KB page-aligned 64-bit native libraries).
 - **Accounting-Safe Offline Mode**: Per-`(user, business)` AES-256 encrypted **SQLCipher** local SQLite database (`PRAGMA key` statement #1, SQLite 3.54.1, OS keystore abstraction with Argon2id passphrase fallback on headless Linux), ZWNJ-folded FTS5 Persian search, exact `rust_decimal::Decimal` math (zero `f32`/`f64`, zero SQLite `REAL`), transactional outbox with idempotency keys, Tier 1 master merge, Tier 2 append-only financial documents with immutable provisional offline codes (`OFF-<device_short>-<seq>`) remapped to canonical sequential server codes on sync, and Conflict Review Queue.
 - **Manual, Hardened CI & Pre-Beta Releases**: SHA-pinned GitHub Actions workflows with `lld`, parallel ThinLTO (`codegen-units = 16`), layered caching (Cargo, BuildKit/GHA Docker, Strawberry Perl/NASM, Android NDK/SDK, Gradle), `cargo-audit`/`cargo-deny`, CycloneDX SBOM, provenance attestations, and Android 16 KB ELF alignment verification — all triggered manually via `workflow_dispatch`.
 
@@ -67,9 +67,10 @@ cargo test -p hesabix-app --features desktop-ui
 # Run GPUI 0.3 native desktop app (Linux requires Wayland/X11/Vulkan/Fontconfig dev libs)
 cargo run -p hesabix-app --features desktop-ui
 
-# Build Android Rust JNI library (16 KB page-aligned) & Kotlin Jetpack Compose APK
+# Build multi-ABI Android Rust JNI libraries & Kotlin Jetpack Compose APKs
 CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
-  cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
+CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
+  cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
 (cd apps/android && gradle assembleDebug --no-daemon --parallel --build-cache)
 
 # Export OpenAPI 3.1 JSON

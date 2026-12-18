@@ -3525,6 +3525,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "argon2",
  "chrono",
+ "embed-resource",
  "gpui-kit",
  "hesabix-core",
  "hesabix-local-db",

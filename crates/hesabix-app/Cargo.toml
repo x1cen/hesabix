@@ -34,5 +34,8 @@ desktop-ui = ["dep:gpui-kit", "hesabix-local-db/os-keyring"]
 [dev-dependencies]
 rust_decimal_macros.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
+
 [lints]
 workspace = true
