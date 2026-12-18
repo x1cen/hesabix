@@ -376,7 +376,7 @@ jobs:
               --package hesabix-app \
               --bin hesabix-app \
               --features mobile \
-              --cargo-args "--locked" \
+              --locked \
               --out-dir "$GITHUB_WORKSPACE/dist/android-out"
           )
           APK_SRC="$(find dist/android-out -type f -name '*.apk' | head -n 1 || true)"
