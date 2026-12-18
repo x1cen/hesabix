@@ -3,13 +3,14 @@
 ## Versioning & Tagging
 Pre-beta tags follow `v0.1.0-beta.N` (or release candidates `v0.1.0-rc.N`).
 Automatic builds on push, pull requests, tags, and schedules are disabled. Trigger [.github/workflows/release-prebeta.yml](../.github/workflows/release-prebeta.yml) manually from the **Actions** tab (or via the GitHub API `workflow_dispatch`) with:
-- `version`: artifact version label or pre-beta tag (default `v0.1.0-beta.1`)
+- `version`: artifact version label or pre-beta tag (default `v0.1.0-beta.2`; use a new tag rather than overwriting an already-published release)
 - `publish_prerelease`: set `true` to push the GHCR image and publish a GitHub Pre-Release with CycloneDX SBOM, `SHA256SUMS.txt`, and build provenance attestation (default `false`)
 
 ## Required GitHub Repository Configuration
 1. **Protected environment**: Create the `release` environment with required reviewers before enabling production signing keys.
 2. **Release artifacts produced when run**:
    - Server binaries (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) + GHCR container image (`ghcr.io/<owner>/hesabix-server`, `linux/amd64`, pushed when `publish_prerelease=true`).
+   - macOS Desktop (`.dmg` and `.tar.gz` for Apple Silicon `arm64` on `macos-15` and Intel `x86_64` on `macos-15-intel`, **GPUI 0.3** Metal/CoreText, macOS Keychain DEK storage, `Hesabix.app` bundle with Retina `AppIcon.icns`, bundled **`GheychiFa`** font, ad-hoc signed for Apple Silicon execution).
    - Linux Desktop (`.tar.gz` and `.deb` with `hesabix.desktop` launcher, hicolor SVG/256px PNG icons, **GPUI 0.3** native GPU UI, bundled **`GheychiFa`** Persian/Latin font).
    - Windows Desktop (`.zip`, **GPUI 0.3** + MSVC + embedded multi-res `hesabix.ico` resource ID 1 + bundled **`GheychiFa`** font + vendored SQLCipher/OpenSSL).
    - Android APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` splits, **Kotlin + Jetpack Compose Material 3** + Rust JNI `hesabix-android-ffi`, Adaptive + Monochrome Material You icons, bundled **`GheychiFa`** font, 16 KB ELF LOAD alignment verified on 64-bit ABIs, `allowBackup="false"` + `dataExtractionRules` + `apksigner` verified).

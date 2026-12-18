@@ -77,10 +77,14 @@ fn offline_core_flows_pin_and_security_controls() -> Result<(), Box<dyn std::err
         "../../packaging/icons/hesabix.svg",
         "../../packaging/windows/hesabix.ico",
         "../../packaging/linux/hesabix-256.png",
+        "../../packaging/macos/AppIcon.icns",
+        "../../packaging/macos/Info.plist",
     ] {
         let meta = std::fs::metadata(asset)?;
         assert!(meta.len() > 0, "expected non-empty icon asset: {asset}");
     }
+    let icns = std::fs::read("../../packaging/macos/AppIcon.icns")?;
+    assert_eq!(icns.get(0..4), Some(b"icns".as_slice()));
 
     // Offline product creation, manual journal balance validation & CSV formula neutralization.
     let (_prod_id, prod_op) = hesabix_app::viewmodels::action_create_product_offline(

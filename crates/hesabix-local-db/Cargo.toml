@@ -32,5 +32,8 @@ keyring = { version = "3.6", default-features = false, features = ["sync-secret-
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"], optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native"], optional = true }
+
 [lints]
 workspace = true

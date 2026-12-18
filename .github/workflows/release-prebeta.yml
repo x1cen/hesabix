@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Artifact version label or pre-beta tag (e.g. v0.1.0-beta.1)"
+        description: "Artifact version label or pre-beta tag (e.g. v0.1.0-beta.2)"
         required: false
-        default: "v0.1.0-beta.1"
+        default: "v0.1.0-beta.2"
         type: string
       publish_prerelease:
         description: "Push GHCR image and publish GitHub Pre-Release with SBOM & provenance"
@@ -39,7 +39,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout repository
@@ -87,7 +87,7 @@ jobs:
       packages: write
     env:
       IMAGE_OWNER: ${{ github.repository_owner }}
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,7 +127,7 @@ jobs:
     name: Linux Desktop (.deb & .tar.gz)
     runs-on: ubuntu-22.04
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout repository
@@ -204,7 +204,7 @@ jobs:
     name: Windows Desktop (MSVC)
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -260,11 +260,84 @@ jobs:
           name: desktop-windows-x86_64
           path: dist/*.zip
 
+  desktop-macos:
+    name: macOS Desktop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            os: macos-15
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: desktop-macos-${{ matrix.arch }}
+          cache-on-failure: true
+
+      - name: Build macOS desktop binary
+        run: cargo build --release --locked -p hesabix-app --features desktop-ui --target "$TARGET"
+
+      - name: Package Hesabix.app, .dmg, and .tar.gz
+        run: |
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          PLIST_VER="$(printf '%s' "${VERSION#v}" | tr -cd '0-9A-Za-z.+-')"
+          if [ -z "$PLIST_VER" ]; then
+            PLIST_VER="0.1.0-beta.2"
+          fi
+
+          rm -rf dist
+          APP_DIR="dist/dmg-root/Hesabix.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp "target/$TARGET/release/hesabix-app" "$APP_DIR/Contents/MacOS/hesabix-app"
+          chmod 0755 "$APP_DIR/Contents/MacOS/hesabix-app"
+          cp packaging/macos/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+          sed "s/__VERSION__/${PLIST_VER}/g" packaging/macos/Info.plist > "$APP_DIR/Contents/Info.plist"
+          plutil -lint "$APP_DIR/Contents/Info.plist"
+          file "$APP_DIR/Contents/MacOS/hesabix-app"
+
+          # Ad-hoc signature is required for Apple Silicon execution
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict "$APP_DIR"
+
+          cp LICENSE dist/dmg-root/
+          ln -s /Applications dist/dmg-root/Applications
+          hdiutil create -volname "Hesabix" -srcfolder dist/dmg-root -ov -format UDZO \
+            "dist/hesabix-desktop-${SAFE_VER}-macos-${ARCH}.dmg"
+          tar -C dist/dmg-root -czf "dist/hesabix-desktop-${SAFE_VER}-macos-${ARCH}.tar.gz" Hesabix.app LICENSE
+          ls -lh dist/*.dmg dist/*.tar.gz
+
+      - name: Upload macOS desktop artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+
   mobile-android:
     name: Android App APKs (Kotlin Compose + Rust JNI Multi-ABI)
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
       ANDROID_NDK_VERSION: "27.2.12479018"
       GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.workers.max=4"
     steps:
@@ -470,7 +543,7 @@ jobs:
   publish-release:
     name: Publish Pre-Beta Release with SBOM & Attestation
     if: inputs.publish_prerelease == true
-    needs: [server-linux, desktop-linux, desktop-windows, mobile-android]
+    needs: [server-linux, desktop-linux, desktop-windows, desktop-macos, mobile-android]
     runs-on: ubuntu-22.04
     environment: release
     permissions:
@@ -478,7 +551,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.1' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -516,7 +589,7 @@ jobs:
       - name: Publish GitHub Pre-Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ inputs.version || 'v0.1.0-beta.1' }}
+          tag_name: ${{ inputs.version || 'v0.1.0-beta.2' }}
           target_commitish: ${{ github.sha }}
           prerelease: true
           generate_release_notes: true

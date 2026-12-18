@@ -74,8 +74,8 @@ pub fn derive_dek_from_passphrase(
     Ok(VaultDek::from_bytes(out))
 }
 
-/// Platform keystore abstraction (`Android Keystore`, `Windows DPAPI`, `Linux Secret Service`,
-/// or mandatory Argon2id passphrase prompt on headless Linux).
+/// Platform keystore abstraction (`Android Keystore`, `macOS Keychain`, `Windows DPAPI`,
+/// `Linux Secret Service`, or mandatory Argon2id passphrase prompt on headless Linux).
 pub trait DbKeyProvider: Send + Sync {
     /// Retrieves an existing DEK or generates & stores a new one under `slot`.
     fn get_or_create_dek(&self, slot: &str) -> Result<VaultDek, LocalDbError>;
@@ -269,12 +269,13 @@ impl DbKeyProvider for FailClosedAndroidKeyProvider {
     }
 }
 
-/// Native OS keyring DEK provider backed by Linux Secret Service or Windows Credential Manager.
+/// Native OS keyring DEK provider backed by Linux Secret Service, Windows Credential Manager,
+/// or macOS Keychain.
 ///
 /// Fails closed if the OS keyring daemon is unavailable (zero plaintext fallback per `R-15`).
 #[cfg(all(
     feature = "os-keyring",
-    any(target_os = "linux", target_os = "windows")
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 pub struct OsKeyringProvider {
     service: String,
@@ -282,7 +283,7 @@ pub struct OsKeyringProvider {
 
 #[cfg(all(
     feature = "os-keyring",
-    any(target_os = "linux", target_os = "windows")
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 impl OsKeyringProvider {
     /// Creates a provider scoped to the default Hesabix vault service identifier.
@@ -304,7 +305,7 @@ impl OsKeyringProvider {
 
 #[cfg(all(
     feature = "os-keyring",
-    any(target_os = "linux", target_os = "windows")
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 impl Default for OsKeyringProvider {
     fn default() -> Self {
@@ -314,7 +315,7 @@ impl Default for OsKeyringProvider {
 
 #[cfg(all(
     feature = "os-keyring",
-    any(target_os = "linux", target_os = "windows")
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 impl DbKeyProvider for OsKeyringProvider {
     fn get_or_create_dek(&self, slot: &str) -> Result<VaultDek, LocalDbError> {

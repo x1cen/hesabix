@@ -89,7 +89,17 @@ fn default_data_dir() -> PathBuf {
         return std::env::temp_dir().join("hesabix-v2");
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join("Library/Application Support/ir.hesabix.app");
+        }
+        return std::env::temp_dir().join("hesabix-v2");
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
             && !xdg.is_empty()
