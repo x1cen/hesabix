@@ -98,7 +98,7 @@ jobs:
         with:
           context: .
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
-          platforms: ${{ startsWith(github.ref, 'refs/tags/') && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          platforms: linux/amd64
           tags: |
             ${{ steps.repo.outputs.name }}:${{ steps.repo.outputs.tag }}
             ${{ steps.repo.outputs.name }}:prebeta
@@ -243,6 +243,9 @@ jobs:
           toolchain: "1.100.1"
           targets: aarch64-linux-android,armv7-linux-androideabi
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       - name: Install cargo-ndk
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
@@ -263,7 +266,17 @@ jobs:
           cargo ndk -t arm64-v8a -o dist/android/jniLibs build --release --locked -p hesabix-app --lib
           SO_PATH="$(find dist/android/jniLibs -name '*.so' | head -n 1 || true)"
           test -n "$SO_PATH"
-          readelf -l "$SO_PATH" | awk '/LOAD/{print $0}' | grep -E '0x4000|0x10000'
+          readelf -lW "$SO_PATH"
+          ALIGNS="$(readelf -lW "$SO_PATH" | awk '$1 == "LOAD" { print $NF }')"
+          test -n "$ALIGNS"
+          for align in $ALIGNS; do
+            align_dec=$((align))
+            echo "Verified PT_LOAD align=${align} (${align_dec} bytes)"
+            if [ "$align_dec" -lt 16384 ]; then
+              echo "ERROR: PT_LOAD alignment ${align} (${align_dec} bytes) < 16384" >&2
+              exit 1
+            fi
+          done
           cp crates/hesabix-app/android/AndroidManifest.xml dist/android/
           SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           tar -C dist/android -czf "dist/hesabix-android-${SAFE_VER}-arm64-v8a.tar.gz" .
@@ -308,9 +321,12 @@ jobs:
 
       - name: Generate CycloneDX SBOM and SHA256 checksums
         run: |
-          cargo cyclonedx --format json --spec-version 1.5 --top-level
+          cargo cyclonedx --format json --spec-version 1.5 --all
           find . -maxdepth 4 -name '*.cdx.json' ! -path './release-assets/*' -exec cp {} release-assets/ \;
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          test -n "$(find release-assets -name '*.cdx.json' -print -quit)"
+          (cd release-assets && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          ls -la release-assets
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
