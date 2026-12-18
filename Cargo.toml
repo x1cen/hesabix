@@ -1,0 +1,99 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hesabix-core",
+    "crates/hesabix-proto",
+    "crates/hesabix-auth",
+    "crates/hesabix-db-pg",
+    "crates/hesabix-server",
+    "crates/hesabix-local-db",
+    "crates/hesabix-sync",
+    "crates/hesabix-app",
+    "crates/hesabix-plugin-sdk",
+]
+
+[workspace.package]
+version = "0.1.0-beta.1"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+hesabix-core = { path = "crates/hesabix-core", version = "0.1.0-beta.1" }
+hesabix-proto = { path = "crates/hesabix-proto", version = "0.1.0-beta.1" }
+hesabix-auth = { path = "crates/hesabix-auth", version = "0.1.0-beta.1" }
+hesabix-db-pg = { path = "crates/hesabix-db-pg", version = "0.1.0-beta.1" }
+hesabix-local-db = { path = "crates/hesabix-local-db", version = "0.1.0-beta.1" }
+hesabix-sync = { path = "crates/hesabix-sync", version = "0.1.0-beta.1" }
+hesabix-plugin-sdk = { path = "crates/hesabix-plugin-sdk", version = "0.1.0-beta.1" }
+
+# Async / HTTP / Middleware
+axum = { version = "0.8", features = ["json", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "limit", "timeout", "set-header", "request-id", "util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures-util = "0.3"
+
+# Database
+sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki", "uuid", "rust_decimal", "chrono", "json"] }
+sqlx-postgres = { version = "0.8.6", default-features = false, features = ["uuid", "rust_decimal", "chrono", "json"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "modern_sqlite"] }
+
+# Domain & Serialization
+rust_decimal = { version = "1", features = ["serde-str", "maths"] }
+rust_decimal_macros = "1"
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono", "decimal"] }
+
+# Security & Crypto (Pure Argon2id + Ed25519 — zero legacy bcrypt)
+argon2 = "0.5"
+ed25519-dalek = { version = "3.0", features = ["pkcs8", "pem"] }
+jsonwebtoken = "9"
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+secrecy = { version = "0.10", features = ["serde"] }
+subtle = "2"
+ipnet = "2"
+dashmap = "6"
+zeroize = { version = "1", features = ["derive"] }
+
+# Observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# UI (Dioxus 0.7 Wry/System WebView — NO native/Blitz renderer)
+dioxus = { version = "0.7", default-features = false, features = ["desktop", "router", "minimal"] }
+
+# Testing
+proptest = "1"
+http = "1"
+http-body-util = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

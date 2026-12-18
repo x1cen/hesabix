@@ -1,0 +1,31 @@
+/* Hesabix v2 Design Tokens — RTL-first with logical properties and light/dark themes */
+:root {
+  color-scheme: light dark;
+  --font-sans: "Vazirmatn", "YekanBakhFaNum", "Roboto", system-ui, sans-serif;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #111827;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #0f766e;
+  --accent-contrast: #ffffff;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --ok: #15803d;
+  --radius: 0.75rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --border: #334155;
+    --accent: #14b8a6;
+    --accent-contrast: #042f2e;
+  }
+}

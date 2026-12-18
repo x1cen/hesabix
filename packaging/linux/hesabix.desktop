@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hesabix
+Name[fa]=حسابیکس
+Comment=Offline-first pure-Rust accounting application
+Comment[fa]=نرم‌افزار حسابداری آفلاین‌محور با راست خالص
+Exec=hesabix-app
+Terminal=false
+Categories=Office;Finance;
+StartupNotify=true

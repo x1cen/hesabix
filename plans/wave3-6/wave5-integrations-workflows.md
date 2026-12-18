@@ -1,0 +1,6 @@
+# Wave 5 Follow-Up Brief: Integrations, Messaging, Workflows & Billing (31 routers)
+
+- **Plugins**: `hesabix-plugin-integrations`, `hesabix-plugin-notifications`, `hesabix-plugin-payments`, `hesabix-plugin-storage`, `hesabix-plugin-workflows`
+- **Upstream Routers (31)**: `telegram_integration_router`, `bale_integration_router`, `messengers_integration_router`, `basalam_integration_router`, `woocommerce_integration_router`, `ping_pong_router`, `telephony_router`, `telephony_softphone_ws_router`, `notifications_router`, `notifications_ws_router`, `business_notifications_router`, `digipay_router`, `digipay_public_router`, `wallet_router`, `wallet_webhook_router`, `credit_router`, `business_pay_pages_router`, `payment_gateways_router`, `payment_callbacks_router`, `business_backups_router`, `business_ftp_backup_router`, `business_storage_router`, `business_document_monetization_router`, `workflows_router`, `workflow_marketplace_router`, `hscript_reports_router`, `announcements_router`, `public_share_links_router`, `public_pay_pages_router`, `public_storage_file_shares_router`, `public_product_catalog_router`
+- **Offline Tier**: `OnlineOnly` (external callbacks/webhooks/gateways); cached notification inbox.
+- **Security**: Wasmtime sandbox (`SandboxLimits::validate()`) for HScript (`S6 I3`); `PinnedPublicResolver` for all webhooks/FTP/SFTP (`R-12`).

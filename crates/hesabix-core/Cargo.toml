@@ -1,0 +1,26 @@
+[package]
+name = "hesabix-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+utoipa = { workspace = true, optional = true }
+uuid.workspace = true
+
+[features]
+default = []
+openapi = ["dep:utoipa"]
+
+[dev-dependencies]
+proptest.workspace = true
+rust_decimal_macros.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

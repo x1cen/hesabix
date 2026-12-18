@@ -1,0 +1,318 @@
+name: Pre-Beta Release
+
+on:
+  push:
+    tags:
+      - "v*-beta.*"
+      - "v*-rc.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-linux:
+    name: Server (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build release server binary
+        run: cargo build --release --locked -p hesabix-server --target "$TARGET"
+
+      - name: Package tarball
+        run: |
+          mkdir -p dist/pkg
+          cp "target/$TARGET/release/hesabix-server" dist/pkg/
+          cp LICENSE dist/pkg/
+          tar -C dist/pkg -czf "dist/hesabix-server-${VERSION}-${TARGET}.tar.gz" hesabix-server LICENSE
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  server-docker:
+    name: Server Container Image (GHCR)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_OWNER: ${{ github.repository_owner }}
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Compute lowercase image repository
+        id: repo
+        run: |
+          LOWER_OWNER="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${LOWER_OWNER}/hesabix-server" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ steps.repo.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.repo.outputs.name }}:prebeta
+
+  desktop-linux:
+    name: Linux Desktop (.deb & .tar.gz)
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK/WebKit2GTK and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libdbus-1-dev dpkg-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build Linux desktop app
+        run: cargo build --release --locked -p hesabix-app --features desktop-ui
+
+      - name: Package .tar.gz and .deb
+        run: |
+          mkdir -p dist/tarball
+          cp target/release/hesabix-app dist/tarball/
+          cp packaging/linux/hesabix.desktop dist/tarball/
+          cp LICENSE dist/tarball/
+          tar -C dist/tarball -czf "dist/hesabix-desktop-${VERSION}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop LICENSE
+
+          DEB_VER="${VERSION#v}"
+          case "$DEB_VER" in
+            [0-9]*) ;;
+            *) DEB_VER="0.1.0~${DEB_VER}" ;;
+          esac
+          PKG="dist/deb/hesabix_${DEB_VER}_amd64"
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications"
+          cp target/release/hesabix-app "$PKG/usr/bin/hesabix-app"
+          cp packaging/linux/hesabix.desktop "$PKG/usr/share/applications/hesabix.desktop"
+          chmod 0755 "$PKG/usr/bin/hesabix-app"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: hesabix
+          Version: ${DEB_VER}
+          Section: office
+          Priority: optional
+          Architecture: amd64
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libdbus-1-3
+          Maintainer: Hesabix Team
+          Description: Offline-first pure-Rust accounting application
+          EOF
+          dpkg-deb --build "$PKG" "dist/hesabix_${DEB_VER}_amd64.deb"
+
+      - name: Upload Linux desktop artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+
+  desktop-windows:
+    name: Windows Desktop (MSVC)
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Perl & NASM for vendored SQLCipher OpenSSL build
+        shell: pwsh
+        run: choco install -y strawberryperl nasm --no-progress
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build Windows desktop binary
+        shell: pwsh
+        run: |
+          $env:Path = "C:\Strawberry\perl\bin;C:\Program Files\NASM;$env:Path"
+          cargo build --release --locked -p hesabix-app --features desktop-ui --target x86_64-pc-windows-msvc
+
+      - name: Package Windows ZIP archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/win | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/hesabix-app.exe dist/win/
+          Copy-Item LICENSE dist/win/
+          Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$env:VERSION-x86_64-windows.zip" -Force
+
+      - name: Upload Windows desktop artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-x86_64
+          path: dist/*.zip
+
+  mobile-android:
+    name: Android Native Library & Hardening Gate
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+      ANDROID_NDK_VERSION: "27.2.12479018"
+      RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android NDK r27
+        run: |
+          yes | sdkmanager "ndk;${ANDROID_NDK_VERSION}" || true
+          test -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-ndk
+
+      - name: Verify AndroidManifest hardening controls
+        run: |
+          MANIFEST="crates/hesabix-app/android/AndroidManifest.xml"
+          grep -q 'android:allowBackup="false"' "$MANIFEST"
+          grep -q 'android:fullBackupContent="false"' "$MANIFEST"
+          grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST"
+          grep -q 'android:supportsRtl="true"' "$MANIFEST"
+
+      - name: Build Android native arm64-v8a artifact with 16 KB page alignment
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+          mkdir -p dist/android
+          cargo ndk -t arm64-v8a -o dist/android/jniLibs build --release --locked -p hesabix-app --lib
+          SO_PATH="$(find dist/android/jniLibs -name '*.so' | head -n 1 || true)"
+          test -n "$SO_PATH"
+          readelf -l "$SO_PATH" | awk '/LOAD/{print $0}' | grep -E '0x4000|0x10000'
+          cp crates/hesabix-app/android/AndroidManifest.xml dist/android/
+          tar -C dist/android -czf "dist/hesabix-android-${VERSION}-arm64-v8a.tar.gz" .
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-android-arm64
+          path: dist/*.tar.gz
+
+  publish-release:
+    name: Publish Pre-Beta Release with SBOM & Attestation
+    needs: [server-linux, desktop-linux, desktop-windows, mobile-android]
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate CycloneDX SBOM and SHA256 checksums
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --top-level
+          find . -maxdepth 4 -name '*.cdx.json' ! -path './release-assets/*' -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish GitHub Pre-Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          prerelease: true
+          generate_release_notes: true
+          files: release-assets/*

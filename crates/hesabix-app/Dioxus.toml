@@ -1,0 +1,24 @@
+[application]
+name = "hesabix"
+default_platform = "desktop"
+
+[web.app]
+title = "حسابیکس | Hesabix"
+
+[web.resource]
+style = ["assets/styles/tokens.css", "assets/styles/app.css"]
+
+[bundle]
+identifier = "ir.hesabix.app"
+publisher = "Hesabix"
+copyright = "MIT"
+short_description = "Offline-first pure-Rust accounting application"
+category = "Office"
+
+[bundle.linux]
+depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+
+[bundle.android]
+package = "ir.hesabix.app"
+min_sdk = 24
+target_sdk = 35
