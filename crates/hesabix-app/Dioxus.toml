@@ -5,9 +5,6 @@ android_manifest = "android/AndroidManifest.xml"
 [web.app]
 title = "حسابیکس | Hesabix"
 
-[web.resource]
-style = ["assets/styles/tokens.css", "assets/styles/app.css"]
-
 [bundle]
 identifier = "ir.hesabix.app"
 publisher = "Hesabix"
