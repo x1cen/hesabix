@@ -71,7 +71,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # UI (Dioxus 0.7 Wry/System WebView — NO native/Blitz renderer)
-dioxus = { version = "0.7", default-features = false, features = ["desktop", "router", "minimal"] }
+dioxus = { version = "0.7", default-features = false, features = ["router", "minimal"] }
 
 # Testing
 proptest = "1"
@@ -95,5 +95,5 @@ debug = 0
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = "symbols"

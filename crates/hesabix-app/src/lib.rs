@@ -6,6 +6,6 @@
 
 pub mod lock;
 pub mod security;
-#[cfg(feature = "desktop-ui")]
+#[cfg(feature = "ui")]
 pub mod ui;
 pub mod viewmodels;

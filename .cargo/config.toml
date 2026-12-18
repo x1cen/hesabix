@@ -1,2 +1,3 @@
-[build]
-jobs = 2
+# Use all available CPU cores by default (do not throttle CI runners).
+[net]
+retry = 3

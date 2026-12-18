@@ -58,14 +58,72 @@ struct VaultSession {
     last_message: String,
 }
 
+#[cfg(any(target_os = "android", test))]
+fn android_data_dir_from_cmdline(cmdline: &str) -> PathBuf {
+    let raw = cmdline.split('\0').next().unwrap_or("").trim();
+    let is_valid_pkg = !raw.is_empty()
+        && raw.contains('.')
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_');
+    let pkg = if is_valid_pkg { raw } else { "ir.hesabix.app" };
+    PathBuf::from("/data/data")
+        .join(pkg)
+        .join("files")
+        .join("hesabix-v2")
+}
+
 fn default_data_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(xdg).join("hesabix-v2");
+    if let Some(custom) = std::env::var_os("HESABIX_DATA_DIR")
+        && !custom.is_empty()
+    {
+        return PathBuf::from(custom);
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local/share/hesabix-v2");
+
+    #[cfg(target_os = "android")]
+    {
+        let cmdline = std::fs::read_to_string("/proc/self/cmdline").unwrap_or_default();
+        return android_data_dir_from_cmdline(&cmdline);
     }
-    std::env::temp_dir().join("hesabix-v2")
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return PathBuf::from(local).join("hesabix-v2");
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA")
+            && !roaming.is_empty()
+        {
+            return PathBuf::from(roaming).join("hesabix-v2");
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            && !profile.is_empty()
+        {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("hesabix-v2");
+        }
+        return std::env::temp_dir().join("hesabix-v2");
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("hesabix-v2");
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join(".local/share/hesabix-v2");
+        }
+        std::env::temp_dir().join("hesabix-v2")
+    }
 }
 
 /// Root Dioxus component for Android, Windows, and Linux desktop shells.
@@ -1053,5 +1111,31 @@ fn ScreenContent(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::android_data_dir_from_cmdline;
+    use std::path::PathBuf;
+
+    #[test]
+    fn android_data_dir_uses_valid_package_from_cmdline() {
+        assert_eq!(
+            android_data_dir_from_cmdline("ir.hesabix.app\0ignored"),
+            PathBuf::from("/data/data/ir.hesabix.app/files/hesabix-v2")
+        );
+    }
+
+    #[test]
+    fn android_data_dir_falls_back_on_empty_or_traversal() {
+        assert_eq!(
+            android_data_dir_from_cmdline(""),
+            PathBuf::from("/data/data/ir.hesabix.app/files/hesabix-v2")
+        );
+        assert_eq!(
+            android_data_dir_from_cmdline("../evil\0"),
+            PathBuf::from("/data/data/ir.hesabix.app/files/hesabix-v2")
+        );
     }
 }

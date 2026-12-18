@@ -29,7 +29,9 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-desktop-ui = ["dep:dioxus", "hesabix-local-db/os-keyring"]
+ui = ["dep:dioxus"]
+desktop-ui = ["ui", "dioxus/desktop", "hesabix-local-db/os-keyring"]
+mobile = ["ui", "dioxus/mobile"]
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true
