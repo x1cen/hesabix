@@ -14,8 +14,10 @@ Automatic builds on push, pull requests, tags, and schedules are disabled. Trigg
    - Windows Desktop (`.zip`, **GPUI 0.3** + MSVC + vendored SQLCipher/OpenSSL).
    - Android APK (`arm64-v8a`, **Kotlin + Jetpack Compose Material 3** + Rust JNI `hesabix-android-ffi`, 16 KB ELF LOAD alignment + `allowBackup="false"` + `dataExtractionRules` verified).
    - Supply-chain outputs (when `publish_prerelease=true`): CycloneDX SBOM (`*.cdx.json`), `SHA256SUMS.txt`, and SLSA build provenance attestation.
-3. **Production signing**:
-   Configure Android release keystore and Windows Authenticode certificate secrets inside the `release` environment when promoting beyond pre-beta debug-signed APK and unsigned desktop artifacts.
+3. **Android release signing & Windows Authenticode**:
+   - The 4 Android PKCS#12 release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are configured as GitHub Repository Actions Secrets, producing an R8-minified, v2/v3-signed release APK verified with `apksigner` and `aapt2 dump xmltree`.
+   - The workflow fails closed when `publish_prerelease=true` and any Android signing secret is missing (dry-runs with `publish_prerelease=false` fall back to `assembleDebug`).
+   - Configure Windows Authenticode certificate secrets inside the `release` environment when enabling signed Windows desktop binaries.
 
 ## Security Guarantees
 - Every GitHub Action is pinned to an immutable 40-character commit SHA.

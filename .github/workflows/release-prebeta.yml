@@ -342,17 +342,52 @@ jobs:
           grep -q 'android:supportsRtl="true"' "$MANIFEST"
 
       - name: Build Rust JNI library (16 KB page-aligned) and Kotlin Jetpack Compose APK
+        env:
+          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          VERIFY_DIR=""
+          KEYSTORE_FILE=""
+          cleanup() {
+            if [ -n "$VERIFY_DIR" ] && [ -d "$VERIFY_DIR" ]; then rm -rf "$VERIFY_DIR"; fi
+            if [ -n "$KEYSTORE_FILE" ] && [ -f "$KEYSTORE_FILE" ]; then rm -f "$KEYSTORE_FILE"; fi
+          }
+          trap cleanup EXIT
+
           mkdir -p apps/android/app/src/main/jniLibs dist
           CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
             cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
 
-          (
-            cd apps/android
-            gradle assembleDebug --no-daemon --parallel --build-cache
-          )
+          SIGNED_RELEASE=0
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] \
+            && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
+            && [ -n "$ANDROID_KEY_ALIAS" ] \
+            && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$(mktemp)"
+            chmod 600 "$KEYSTORE_FILE"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+            SIGNED_RELEASE=1
+            (
+              cd apps/android
+              gradle assembleRelease --no-daemon --parallel --build-cache
+            )
+            APK_SRC="apps/android/app/build/outputs/apk/release/app-release.apk"
+          elif [ "$PUBLISH_PRERELEASE" = "true" ]; then
+            echo "ERROR: Android release signing secrets are required when publish_prerelease=true" >&2
+            exit 1
+          else
+            echo "Signing secrets not configured; falling back to unsigned/debug dry-run APK."
+            (
+              cd apps/android
+              gradle assembleDebug --no-daemon --parallel --build-cache
+            )
+            APK_SRC="apps/android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
 
-          APK_SRC="apps/android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK_SRC"
           SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           APK_DEST="dist/hesabix-android-${SAFE_VER}-arm64-v8a.apk"
@@ -361,12 +396,26 @@ jobs:
 
           # Post-build APK hardening & 16 KB page alignment verification for every native library
           VERIFY_DIR="$(mktemp -d)"
-          trap 'rm -rf "$VERIFY_DIR"' EXIT
           unzip -q "$APK_DEST" -d "$VERIFY_DIR"
           test -f "$VERIFY_DIR/classes.dex"
           test -f "$VERIFY_DIR/AndroidManifest.xml"
-          test -f "$VERIFY_DIR/res/xml/data_extraction_rules.xml"
           test -f "$VERIFY_DIR/lib/arm64-v8a/libhesabix_android_ffi.so"
+
+          AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          MANIFEST_TREE="$("$AAPT2" dump xmltree "$APK_DEST" --file AndroidManifest.xml)"
+          printf '%s\n' "$MANIFEST_TREE" | grep -E 'allowBackup|dataExtractionRules|usesCleartextTraffic|debuggable' || true
+          printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:allowBackup.*=(false|\(type 0x12\)0x0)'
+          printf '%s\n' "$MANIFEST_TREE" | grep -q 'android:dataExtractionRules'
+          printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:usesCleartextTraffic.*=(false|\(type 0x12\)0x0)'
+          if [ "$SIGNED_RELEASE" -eq 1 ]; then
+            if printf '%s\n' "$MANIFEST_TREE" | grep -qE 'android:debuggable.*=(true|\(type 0x12\)0xffffffff)'; then
+              echo "ERROR: release APK must not have android:debuggable=true" >&2
+              exit 1
+            fi
+            "$APKSIGNER" verify --verbose --print-certs "$APK_DEST"
+          fi
+
           SO_COUNT=0
           for so in "$VERIFY_DIR"/lib/*/*.so; do
             test -f "$so"
@@ -384,8 +433,8 @@ jobs:
             done
           done
           test "$SO_COUNT" -ge 1
-          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "$APK_DEST" | head -n 20
-          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
+          "$AAPT2" dump badging "$APK_DEST" | head -n 20
+          "$AAPT2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
