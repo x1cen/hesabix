@@ -1,29 +1,54 @@
-# Hesabix v2 — Pure Rust Rewrite of Arc
+# Hesabix v2 — Pure Rust Backend, GPUI Desktop & Kotlin Compose Android
 
-Hesabix v2 is a greenfield, **100% pure-Rust, offline-first accounting platform** rewritten from scratch (inspired by [`hesabix/arc`](https://source.hesabix.ir/hesabix/arc)), targeting **Linux Server**, **Android**, **Windows**, and **Linux Desktop**.
+Hesabix v2 is a greenfield, **offline-first accounting platform** rewritten from scratch (inspired by [`hesabix/arc`](https://source.hesabix.ir/hesabix/arc)), targeting **Linux Server**, **Android**, **Windows**, and **Linux Desktop**.
 
-> **Status**: Pre-Beta (`v0.1.0-beta.1`) Wave 0–2 workspace implemented, tested against live PostgreSQL 16 (`NOBYPASSRLS`) and bundled AES-256 **SQLCipher**, with Dioxus 0.7 Wry/WebView UI shell and SHA-pinned GitHub Actions release pipelines. Legacy migration and `bcrypt` compatibility are intentionally omitted per `ADR-015`.
+> **Status**: Pre-Beta (`v0.1.0-beta.1`) workspace implemented and tested against live PostgreSQL 16 (`NOBYPASSRLS`) and bundled AES-256 **SQLCipher**. Desktop (Linux & Windows) runs natively on **GPUI 0.3 (`gpui-kit 1.0`)**, Android runs natively on **Kotlin + Jetpack Compose Material 3** over a panic-safe Rust JNI bridge, and all GitHub Actions workflows run **manually only** (`workflow_dispatch`). Legacy migration and `bcrypt` compatibility are intentionally omitted per `ADR-015`.
 
 ## Key Architecture Highlights
 
-- **100% Pure Rust Stack**: Axum 0.8 + SQLx 0.8 (PostgreSQL 16 with `FORCE ROW LEVEL SECURITY`) backend, paired with a **Dioxus 0.7 (Wry/System WebView)** UI (`--features desktop-ui`, zero experimental Blitz renderer) supporting Persian RTL (`dir="rtl"`), English LTR, Jalali calendar, and `MC = OFF` single-currency mode.
-- **Greenfield `/api/v2/*` Architecture**: UUIDv7 primary keys, Hybrid Logical Clocks (HLC), exact `rust_decimal::Decimal` math (zero `f32`/`f64`, zero SQLite `REAL`), pure **Argon2id** + Ed25519 JWT auth, DNS-pinning SSRF egress guard, and PostgreSQL 16 Row-Level Security.
-- **Accounting-Safe Offline Mode**: Per-`(user, business)` AES-256 encrypted **SQLCipher** local SQLite database (`PRAGMA key` statement #1, OS keystore abstraction with Argon2id passphrase fallback on headless Linux), ZWNJ-folded FTS5 Persian search, transactional outbox with idempotency keys, Tier 1 master merge, Tier 2 append-only financial documents with immutable provisional offline codes (`OFF-<device_short>-<seq>`) remapped to canonical sequential server codes on sync, and Conflict Review Queue.
-- **Cross-Platform Pre-Beta Releases**: GitHub Actions workflows for `hesabix-server` (Linux `x86_64`/`aarch64` + multi-arch non-root GHCR image), Linux Desktop (`.deb` & `.tar.gz`), Windows Desktop (`.zip`, MSVC + vendored SQLCipher/OpenSSL), and Android native library (`arm64-v8a`, NDK r27 16 KB ELF alignment check), with SHA-pinned actions, `cargo-audit`/`cargo-deny`, CycloneDX SBOM, and provenance attestations.
+- **Pure-Rust Server Stack**: Axum 0.8 + `sqlx-core`/`sqlx-postgres` 0.8.6 (PostgreSQL 16 with `FORCE ROW LEVEL SECURITY` and `NOBYPASSRLS`, zero `sqlx-sqlite`/`sqlx-mysql`/`rsa`), pure **Argon2id** + Ed25519 JWT auth, DNS-pinning SSRF egress guard, stripped ThinLTO release binary (~7.5 MB).
+- **Native GPUI 0.3 Desktop (`https://gpui.rs/`)**: Linux (Wayland/X11 + Vulkan) and Windows (Direct3D 11 + DirectWrite) desktop apps built with `gpui-kit 1.0` (`--features desktop-ui`, zero WebView / WebKit2GTK), supporting up to **120 FPS** GPU rendering, Persian RTL (`dir="rtl"`), English LTR, Jalali calendar, and `MC = OFF` single-currency mode.
+- **Native Android App (`apps/android/`)**: Built with **Kotlin + Jetpack Compose Material 3** backed by a dedicated panic-safe Rust JNI bridge (`crates/hesabix-android-ffi/`), `ConnectivityManager.NetworkCallback` auto-sync on reconnect, and hardened manifest (`allowBackup="false"`, `fullBackupContent="false"`, `dataExtractionRules`, `usesCleartextTraffic="false"`, uncompressed 16 KB page-aligned native libraries).
+- **Accounting-Safe Offline Mode**: Per-`(user, business)` AES-256 encrypted **SQLCipher** local SQLite database (`PRAGMA key` statement #1, SQLite 3.54.1, OS keystore abstraction with Argon2id passphrase fallback on headless Linux), ZWNJ-folded FTS5 Persian search, exact `rust_decimal::Decimal` math (zero `f32`/`f64`, zero SQLite `REAL`), transactional outbox with idempotency keys, Tier 1 master merge, Tier 2 append-only financial documents with immutable provisional offline codes (`OFF-<device_short>-<seq>`) remapped to canonical sequential server codes on sync, and Conflict Review Queue.
+- **Manual, Hardened CI & Pre-Beta Releases**: SHA-pinned GitHub Actions workflows with `lld`, parallel ThinLTO (`codegen-units = 16`), layered caching (Cargo, BuildKit/GHA Docker, Strawberry Perl/NASM, Android NDK/SDK, Gradle), `cargo-audit`/`cargo-deny`, CycloneDX SBOM, provenance attestations, and Android 16 KB ELF alignment verification — all triggered manually via `workflow_dispatch`.
+
+## Comparison: Original (`hesabix/arc`) vs. Hesabix v2
+
+*(Persian version: [docs/ARCHITECTURE_COMPARISON.md](docs/ARCHITECTURE_COMPARISON.md))*
+
+| Dimension | Original (`hesabix/arc`) | Rewritten (Hesabix v2) |
+| :--- | :--- | :--- |
+| **Backend (Server)** | Python / FastAPI (interpreted, GIL-limited) | **Rust 1.100 / Axum 0.8** (compiled with ThinLTO, no GIL, ~7.5 MB binary) |
+| **Server Database** | PostgreSQL / SQLAlchemy (app-level tenant isolation) | **PostgreSQL 16 + `sqlx-core`/`sqlx-postgres`** with `FORCE ROW LEVEL SECURITY` and `NOBYPASSRLS` |
+| **Android UI** | Dart / Flutter (separate Impeller/Skia engine) | **Kotlin + Jetpack Compose Material 3** native UI + panic-safe Rust JNI bridge (`hesabix-android-ffi`) |
+| **Desktop UI (Windows & Linux)** | Dart / Flutter | **GPUI 0.3 (`gpui-kit 1.0`, `https://gpui.rs/`)** native GPU rendering up to **120 FPS** (D3D11 / Wayland / X11, zero WebView) |
+| **Linux Desktop Support** | Disabled or limited | **Full native support** (`.deb` & `.tar.gz`, zero WebKit2GTK dependency) |
+| **Offline Mode** | Online-dependent / no transactional sync queue | **Full offline mode** on Android, Windows & Linux via **SQLCipher AES-256** (SQLite 3.54.1) and ZWNJ-folded FTS5 search |
+| **Sync Protocol** | No accounting-safe auto-sync protocol | **Hybrid Sync (Push-first-then-Pull)**: UUIDv7, HLC clocks, idempotent outbox, immutable `OFF-<device>-<seq>` provisional codes, Conflict Review Queue |
+| **Financial Math** | Float risk in client layers | **100% exact `rust_decimal`** (zero `f32`/`f64` or SQLite `REAL` anywhere) |
+| **Crypto & Security** | Legacy algorithm support (`bcrypt`, etc.) | **Pure Argon2id** + **Ed25519** (zero `bcrypt`), encrypted local vault, Argon2id PIN lock, Android backup/extraction disabled |
+| **Memory Safety & Quality** | Runtime exceptions / null / type errors | `#![forbid(unsafe_code)]` across core crates (thin `catch_unwind` JNI layer only), clippy denies `unwrap`/`expect`/`panic` |
+| **Supply Chain & CI/CD** | No strict advisory gate or SBOM | **GitHub Actions** (manual `workflow_dispatch`), 40-char SHA pinning, `cargo-deny`, `cargo-audit` (0 vulnerabilities), CycloneDX SBOM, Build Provenance, Android 16 KB page-alignment gate |
+| **Build Speed** | Full dependency rebuilds | `lld` linker, parallel ThinLTO (`codegen-units = 16`), BuildKit/GHA Docker cache, `Swatinem/rust-cache`, cached Perl/NASM & NDK/Gradle |
+| **Legacy Migration** | Coupled to legacy schema | **Independent Greenfield** (`ADR-015`): clean-slate architecture with zero legacy migration baggage |
 
 ## Workspace Layout
 
 ```text
 crates/
-├── hesabix-core/        # Pure domain: UUIDv7 IDs, HLC, Decimal math, Jalali, double-entry ledger, FIFO/LIFO/WA
-├── hesabix-proto/       # Greenfield /api/v2/* & sync DTOs, ApiError, bilingual MessageKey, OpenAPI schemas
-├── hesabix-auth/        # Pure Argon2id, Ed25519 JWT/refresh rotation, MCP keys, TenantContext, DNS-pinned egress
-├── hesabix-db-pg/       # SQLx 0.8 PostgreSQL v2 schema, FORCE RLS, deferred balance trigger, changelog, counters
-├── hesabix-server/      # Axum 0.8 REST API & sync server, firewall/rate-limit, SSE wake hints, /api/v2/plugins
-├── hesabix-local-db/    # Bundled SQLCipher SQLite, WAL, DEK provider, FTS5 Persian search, secure wipe
-├── hesabix-sync/        # Push-first-then-pull engine, backoff, provisional remap, conflict queue, worker
-├── hesabix-app/         # Cross-platform client viewmodels, security helpers, Argon2id PIN lock & Dioxus 0.7 UI
-└── hesabix-plugin-sdk/  # Post-beta static plugin traits, classification gate, sandbox boundary
+├── hesabix-core/         # Pure domain: UUIDv7 IDs, HLC, Decimal math, Jalali, double-entry ledger, FIFO/LIFO/WA
+├── hesabix-proto/        # Greenfield /api/v2/* & sync DTOs, ApiError, bilingual MessageKey, OpenAPI schemas
+├── hesabix-auth/         # Pure Argon2id, Ed25519 JWT/refresh rotation, MCP keys, TenantContext, DNS-pinned egress
+├── hesabix-db-pg/        # sqlx-core + sqlx-postgres v2 schema, FORCE RLS, deferred balance trigger, changelog
+├── hesabix-server/       # Axum 0.8 REST API & sync server, firewall/rate-limit, SSE wake hints, /api/v2/plugins
+├── hesabix-local-db/     # Bundled SQLCipher SQLite, WAL, DEK provider, FTS5 Persian search, secure wipe
+├── hesabix-sync/         # Push-first-then-pull engine, backoff, provisional remap, conflict queue, worker
+├── hesabix-app/          # Cross-platform client viewmodels, security helpers, Argon2id PIN lock & GPUI 0.3 UI
+├── hesabix-android-ffi/  # Panic-safe JNI cdylib bridge exposing SQLCipher + sync core to Kotlin Compose Android
+└── hesabix-plugin-sdk/   # Post-beta static plugin traits, classification gate, sandbox boundary
+
+apps/
+└── android/              # Native Kotlin + Jetpack Compose Material 3 Android application (Gradle 8.11 / AGP 8.7)
 ```
 
 ## Build & Verify
@@ -36,18 +61,36 @@ cargo clippy -p hesabix-app --features desktop-ui -- -D warnings
 
 # Run tests (set TEST_OWNER_DATABASE_URL for live PostgreSQL 16 RLS/sync tests)
 PROPTEST_CASES=2000 cargo test --workspace
+cargo test -p hesabix-android-ffi
+cargo test -p hesabix-app --features desktop-ui
 
-# Run Dioxus 0.7 Wry/WebView desktop shell (requires GTK3 + WebKit2GTK 4.1 on Linux)
+# Run GPUI 0.3 native desktop app (Linux requires Wayland/X11/Vulkan/Fontconfig dev libs)
 cargo run -p hesabix-app --features desktop-ui
+
+# Build Android Rust JNI library (16 KB page-aligned) & Kotlin Jetpack Compose APK
+CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" \
+  cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --locked -p hesabix-android-ffi
+(cd apps/android && gradle assembleDebug --no-daemon --parallel --build-cache)
 
 # Export OpenAPI 3.1 JSON
 cargo run -p hesabix-server -- --dump-openapi
 ```
 
+## Manual CI & Release Builds
+
+Automatic builds on push, pull requests, tags, and schedules are **disabled** to avoid unwanted CI runs. Run any workflow manually from the repository **Actions** tab (or via the GitHub API `workflow_dispatch`):
+
+| Workflow | File | Purpose |
+| :--- | :--- | :--- |
+| **CI** | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Format, Clippy (incl. GPUI desktop), live PostgreSQL 16 tests, and `cargo-deny` |
+| **Security Audit** | [.github/workflows/security-audit.yml](.github/workflows/security-audit.yml) | `cargo-audit` and `cargo-deny` advisory & policy check |
+| **Pre-Beta Release** | [.github/workflows/release-prebeta.yml](.github/workflows/release-prebeta.yml) | Builds Linux/ARM64 server, GHCR image, GPUI Linux/Windows desktop, and Kotlin Jetpack Compose Android APK (optional `publish_prerelease` input publishes GHCR image + GitHub Pre-Release with CycloneDX SBOM & build provenance) |
+
 ## Documentation Index
 
 | Area | Document |
 |---|---|
+| Architecture Comparison (FA) | [docs/ARCHITECTURE_COMPARISON.md](docs/ARCHITECTURE_COMPARISON.md) |
 | Rewrite Map (173/173 routers) | [rust/MAP.md](rust/MAP.md) |
 | ADRs (`ADR-001`–`ADR-015`) | [rust/DECISIONS.md](rust/DECISIONS.md) |
 | Rules (`R-01`–`R-21`) & Glossary | [rust/RULES.md](rust/RULES.md) · [rust/GLOSSARY.md](rust/GLOSSARY.md) |
