@@ -1,6 +1,7 @@
 name: Pre-Beta Release
 
 on:
+  pull_request:
   push:
     tags:
       - "v*-beta.*"
@@ -48,10 +49,11 @@ jobs:
 
       - name: Package tarball
         run: |
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           mkdir -p dist/pkg
           cp "target/$TARGET/release/hesabix-server" dist/pkg/
           cp LICENSE dist/pkg/
-          tar -C dist/pkg -czf "dist/hesabix-server-${VERSION}-${TARGET}.tar.gz" hesabix-server LICENSE
+          tar -C dist/pkg -czf "dist/hesabix-server-${SAFE_VER}-${TARGET}.tar.gz" hesabix-server LICENSE
 
       - name: Upload server artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -79,7 +81,9 @@ jobs:
         id: repo
         run: |
           LOWER_OWNER="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          SAFE_TAG="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           echo "name=ghcr.io/${LOWER_OWNER}/hesabix-server" >> "$GITHUB_OUTPUT"
+          echo "tag=${SAFE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         if: startsWith(github.ref, 'refs/tags/')
@@ -94,9 +98,9 @@ jobs:
         with:
           context: .
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ startsWith(github.ref, 'refs/tags/') && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           tags: |
-            ${{ steps.repo.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.repo.outputs.name }}:${{ steps.repo.outputs.tag }}
             ${{ steps.repo.outputs.name }}:prebeta
 
   desktop-linux:
@@ -128,13 +132,14 @@ jobs:
 
       - name: Package .tar.gz and .deb
         run: |
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           mkdir -p dist/tarball
           cp target/release/hesabix-app dist/tarball/
           cp packaging/linux/hesabix.desktop dist/tarball/
           cp LICENSE dist/tarball/
-          tar -C dist/tarball -czf "dist/hesabix-desktop-${VERSION}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop LICENSE
+          tar -C dist/tarball -czf "dist/hesabix-desktop-${SAFE_VER}-x86_64-linux.tar.gz" hesabix-app hesabix.desktop LICENSE
 
-          DEB_VER="${VERSION#v}"
+          DEB_VER="$(printf '%s' "${VERSION#v}" | tr '/_' '..' | tr -cd '0-9A-Za-z.+~-')"
           case "$DEB_VER" in
             [0-9]*) ;;
             *) DEB_VER="0.1.0~${DEB_VER}" ;;
@@ -195,10 +200,11 @@ jobs:
       - name: Package Windows ZIP archive
         shell: pwsh
         run: |
+          $SafeVer = $env:VERSION -replace '[/ ]', '_'
           New-Item -ItemType Directory -Force -Path dist/win | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/hesabix-app.exe dist/win/
           Copy-Item LICENSE dist/win/
-          Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$env:VERSION-x86_64-windows.zip" -Force
+          Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$SafeVer-x86_64-windows.zip" -Force
 
       - name: Upload Windows desktop artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -259,7 +265,8 @@ jobs:
           test -n "$SO_PATH"
           readelf -l "$SO_PATH" | awk '/LOAD/{print $0}' | grep -E '0x4000|0x10000'
           cp crates/hesabix-app/android/AndroidManifest.xml dist/android/
-          tar -C dist/android -czf "dist/hesabix-android-${VERSION}-arm64-v8a.tar.gz" .
+          SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
+          tar -C dist/android -czf "dist/hesabix-android-${SAFE_VER}-arm64-v8a.tar.gz" .
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -269,6 +276,7 @@ jobs:
 
   publish-release:
     name: Publish Pre-Beta Release with SBOM & Attestation
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: [server-linux, desktop-linux, desktop-windows, mobile-android]
     runs-on: ubuntu-22.04
     environment: release
