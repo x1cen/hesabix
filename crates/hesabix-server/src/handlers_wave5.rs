@@ -2102,15 +2102,23 @@ async fn list_announcements_handler(
         .ctx
         .require(PermissionFlag::Join)
         .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let rows = sqlx::query(
         "SELECT id, business_id, title, body, is_active, created_at FROM announcements
          WHERE is_active = TRUE AND (business_id IS NULL OR business_id = $1)
          ORDER BY created_at DESC LIMIT 50",
     )
-    .bind(tenant.ctx.business_id.as_uuid())
-    .fetch_all(&state.db)
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
     .await
     .map_err(|e| AppError::from_db(e.into(), &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     Ok(Json(ApiSuccess::new(
         rows.into_iter()
             .map(|r| {
@@ -2139,16 +2147,24 @@ async fn create_announcement_handler(
     let id = Uuid::now_v7();
     let title = req["title"].as_str().unwrap_or("Announcement").trim();
     let body = req["body"].as_str().unwrap_or("").trim();
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
     sqlx::query(
         "INSERT INTO announcements (id, business_id, title, body, is_active) VALUES ($1,$2,$3,$4,TRUE)",
     )
     .bind(id)
-    .bind(tenant.ctx.business_id.as_uuid())
+    .bind(tx.business_id().as_uuid())
     .bind(title)
     .bind(body)
-    .execute(&state.db)
+    .execute(tx.conn())
     .await
     .map_err(|e| AppError::from_db(e.into(), &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     Ok((
         StatusCode::CREATED,
         Json(ApiSuccess::new(

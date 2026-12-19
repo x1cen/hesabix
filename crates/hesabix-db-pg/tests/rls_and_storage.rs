@@ -272,7 +272,7 @@ async fn rls_isolates_tenants_and_enforces_balance_trigger()
          JOIN pg_namespace n ON n.oid = c.relnamespace
          JOIN pg_attribute a ON a.attrelid = c.oid
          WHERE n.nspname = 'public' AND c.relkind = 'r' AND a.attname = 'business_id'
-           AND c.relname NOT IN ('api_keys', 'audit_logs')
+           AND c.relname NOT IN ('api_keys', 'audit_logs', 'payment_callback_routes', 'public_token_routes')
            AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)",
     )
     .fetch_all(&owner_pool)

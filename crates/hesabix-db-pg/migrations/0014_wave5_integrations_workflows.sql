@@ -178,6 +178,14 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Allow tenant rows + global (business_id IS NULL) announcements under FORCE RLS.
+ALTER TABLE announcements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE announcements FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON announcements;
+CREATE POLICY tenant_isolation ON announcements
+    USING (business_id IS NULL OR business_id = NULLIF(current_setting('app.current_business_id', true), '')::uuid)
+    WITH CHECK (business_id IS NULL OR business_id = NULLIF(current_setting('app.current_business_id', true), '')::uuid);
+
 -- Global non-RLS public token route index matching `0006`'s `payment_callback_routes` pattern,
 -- allowing unauthenticated public lookups without weakening FORCE RLS on tenant tables.
 CREATE TABLE IF NOT EXISTS public_token_routes (

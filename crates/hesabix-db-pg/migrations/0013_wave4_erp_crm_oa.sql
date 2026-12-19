@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS crm_leads (
         CHECK (stage IN ('new', 'contacted', 'qualified', 'proposal', 'won', 'lost')),
     estimated_value NUMERIC(24, 2) NOT NULL DEFAULT 0,
     notes TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (business_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS crm_activities (

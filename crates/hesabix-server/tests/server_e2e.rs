@@ -451,10 +451,10 @@ async fn end_to_end_auth_sync_idempotency_and_tenant_isolation()
     let net_sum: rust_decimal::Decimal = rows.iter().map(|r| r.net_balance_base.value()).sum();
     assert_eq!(net_sum, rust_decimal::Decimal::ZERO);
 
-    // 10. Plugin registry returns empty array in pre-beta core.
+    // 10. Plugin registry returns all 16 compiled Wave 3-6 manifests.
     let (st, plugins) = send_json(&app, "GET", "/api/v2/plugins", None, None, None).await?;
     assert_eq!(st, StatusCode::OK, "plugins failed: {plugins}");
-    assert_eq!(plugins["data"], serde_json::json!([]));
+    assert_eq!(plugins["data"].as_array().map(Vec::len), Some(16));
 
     Ok(())
 }
