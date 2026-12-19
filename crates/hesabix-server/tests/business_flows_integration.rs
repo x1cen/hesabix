@@ -32,7 +32,21 @@ use hesabix_server::{AppState, build_router};
 use http_body_util::BodyExt;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use std::str::FromStr;
 use std::sync::Arc;
+
+fn assert_decimal_eq(val: &Value, expected: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = val
+        .as_str()
+        .ok_or_else(|| format!("expected decimal string, got {val}"))?;
+    let actual = Decimal::from_str(raw)?;
+    let exp = Decimal::from_str(expected)?;
+    assert_eq!(
+        actual, exp,
+        "decimal mismatch: raw={raw} expected={expected}"
+    );
+    Ok(())
+}
 use tower::ServiceExt;
 
 async fn setup_app() -> Result<Option<(axum::Router, sqlx::PgPool)>, Box<dyn std::error::Error>> {
@@ -618,7 +632,7 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(fifo["data"]["ending_value_base"], "1600");
+    assert_decimal_eq(&fifo["data"]["ending_value_base"], "1600")?;
 
     let (st, lifo) = send_json(
         &app,
@@ -630,7 +644,7 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(lifo["data"]["ending_value_base"], "800");
+    assert_decimal_eq(&lifo["data"]["ending_value_base"], "800")?;
 
     let (st, wa) = send_json(
         &app,
@@ -642,7 +656,7 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(wa["data"]["total_value_base"], "1200");
+    assert_decimal_eq(&wa["data"]["total_value_base"], "1200")?;
 
     // 4b. Concurrent offline warehouse_document push when only 8 remain -> quarantined as insufficient_stock.
     let offline_issue_id = uuid::Uuid::now_v7();
@@ -691,8 +705,8 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
         "unexpected outcome: {outcome}"
     );
     assert_eq!(outcome["reason"], "insufficient_stock");
-    assert_eq!(outcome["server_snapshot"]["available"], "8");
-    assert_eq!(outcome["server_snapshot"]["requested"], "20");
+    assert_decimal_eq(&outcome["server_snapshot"]["available"], "8")?;
+    assert_decimal_eq(&outcome["server_snapshot"]["requested"], "20")?;
 
     // 4c. Valid offline warehouse_document Issue of 3 units -> acked & changelog emitted.
     let valid_issue_id = uuid::Uuid::now_v7();
