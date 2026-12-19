@@ -124,6 +124,10 @@ fn csv_escape(field: &str) -> String {
 pub fn render_csv(table: &ReportTable) -> Vec<u8> {
     let mut out = String::new();
     out.push('\u{FEFF}');
+    if !table.title.trim().is_empty() {
+        out.push_str(&csv_escape(&neutralize_formula(table.title.trim(), false)));
+        out.push_str("\r\n");
+    }
     out.push_str(
         &table
             .headers
@@ -460,6 +464,7 @@ mod tests {
         let csv = render_csv(&t);
         assert!(csv.starts_with(&[0xEF, 0xBB, 0xBF]));
         let csv_s = String::from_utf8_lossy(&csv);
+        assert!(csv_s.contains("Trial Balance - تراز آزمایشی"));
         assert!(csv_s.contains("'=CMD|evil"));
         assert!(csv_s.contains("-250000"));
 
