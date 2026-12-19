@@ -1,4 +1,4 @@
-//! Iranian Payment Gateway adapters (Zarinpal, Zibal, IDPay, DigiPay) with
+//! Iranian Payment Gateway adapters (Zarinpal, Zibal, IDPay, DigiPay, IranDargah) with
 //! SSRF-hardened egress (`build_safe_client`), host allowlisting, constant-time
 //! callback token checks, and deterministic local sandbox mode.
 
@@ -96,7 +96,27 @@ pub const fn allowed_provider_host(
         (PaymentGatewayProvider::Zibal, _) => "gateway.zibal.ir",
         (PaymentGatewayProvider::Idpay, _) => "api.idpay.ir",
         (PaymentGatewayProvider::Digipay, _) => "api.mydigipay.com",
+        (PaymentGatewayProvider::Irandargah, true) => "sandbox.irandargah.com",
+        (PaymentGatewayProvider::Irandargah, false) => "ipg.irandargah.com",
     }
+}
+
+fn json_id_string(v: &serde_json::Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| v.as_i64().map(|n| n.to_string()))
+}
+
+fn is_safe_irandargah_redirect(url: &str, expected_host: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    parsed.scheme() == "https" && (host == expected_host || host.ends_with(".irandargah.com"))
 }
 
 /// Validates a provider endpoint URL against the strict static host allowlist (`G7` SSRF guard).
@@ -156,6 +176,9 @@ pub async fn initiate_gateway_payment(
             PaymentGatewayProvider::Idpay => format!("https://idpay.ir/p/ws-sandbox/{authority}"),
             PaymentGatewayProvider::Digipay => {
                 format!("https://{host}/digipay/api/tickets/payment/{authority}")
+            }
+            PaymentGatewayProvider::Irandargah => {
+                format!("https://{host}/startpay/{authority}")
             }
         };
         return Ok(GatewayInitiateResult {
@@ -300,6 +323,61 @@ pub async fn initiate_gateway_payment(
                 payment_url: link,
             })
         }
+        PaymentGatewayProvider::Irandargah => {
+            let endpoint = format!("https://{host}/v2/payments");
+            let token = gw
+                .api_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| gw.merchant_id.trim());
+            let mut body = json!({
+                "amount": amount_i64,
+                "callback_url": callback_url,
+                "order_id": order_id.to_string(),
+                "description": description,
+            });
+            if let Some(m) = mobile.map(str::trim).filter(|s| !s.is_empty()) {
+                body["mobile"] = json!(m);
+            }
+            if let Some(e) = email.map(str::trim).filter(|s| !s.is_empty()) {
+                body["email"] = json!(e);
+            }
+            let resp: serde_json::Value = client
+                .post(&endpoint)
+                .bearer_auth(token)
+                .header("Accept", "application/json")
+                .header("Idempotency-Key", order_id.to_string())
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("irandargah request failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("irandargah decode failed: {e}"))?;
+            let authority = resp["data"]["transaction"]["authority"]
+                .as_str()
+                .or_else(|| resp["data"]["authority"].as_str())
+                .or_else(|| resp["authority"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "irandargah did not return authority".to_owned())?
+                .to_owned();
+            let payment_url = resp["data"]["transaction"]["gateway_url"]
+                .as_str()
+                .or_else(|| resp["data"]["gateway_url"].as_str())
+                .or_else(|| resp["gateway_url"].as_str())
+                .map(str::trim)
+                .filter(|u| is_safe_irandargah_redirect(u, host))
+                .map_or_else(
+                    || format!("https://{host}/startpay/{authority}"),
+                    str::to_owned,
+                );
+            Ok(GatewayInitiateResult {
+                authority,
+                payment_url,
+            })
+        }
     }
 }
 
@@ -421,6 +499,56 @@ pub async fn verify_gateway_payment(
             let verified = result_status == 0;
             let ref_id = resp["trackingCode"].as_str().map(str::to_owned);
             let card_pan = resp["maskedPan"].as_str().map(str::to_owned);
+            Ok(GatewayVerifyResult {
+                verified,
+                ref_id,
+                card_pan_masked: card_pan,
+            })
+        }
+        PaymentGatewayProvider::Irandargah => {
+            let endpoint = format!("https://{host}/v2/verifications");
+            let token = gw
+                .api_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| gw.merchant_id.trim());
+            let resp: serde_json::Value = client
+                .post(&endpoint)
+                .bearer_auth(token)
+                .header("Accept", "application/json")
+                .json(&json!({
+                    "authority": authority,
+                    "amount": amount_i64,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("irandargah verify failed: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("irandargah verify decode failed: {e}"))?;
+            let ok_flag = resp["success"].as_bool().unwrap_or(false);
+            let status_code = resp["status_code"]
+                .as_i64()
+                .or_else(|| resp["code"].as_i64())
+                .unwrap_or(0);
+            let amount_matches = resp["data"]["verification"]["amount"]
+                .as_i64()
+                .or_else(|| resp["data"]["amount"].as_i64())
+                .is_none_or(|a| a == amount_i64);
+            let verified = ok_flag && amount_matches && matches!(status_code, 0 | 100 | 101 | 200);
+            let ref_id = json_id_string(&resp["data"]["verification"]["ref_id"])
+                .or_else(|| json_id_string(&resp["data"]["ref_id"]))
+                .or_else(|| json_id_string(&resp["data"]["verification"]["tracking_code"]))
+                .or_else(|| json_id_string(&resp["ref_id"]));
+            let card_pan = resp["data"]["verification"]["card_pan"]
+                .as_str()
+                .or_else(|| resp["data"]["verification"]["card_number"].as_str())
+                .or_else(|| resp["data"]["card_pan"].as_str())
+                .or_else(|| resp["data"]["card_number"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             Ok(GatewayVerifyResult {
                 verified,
                 ref_id,

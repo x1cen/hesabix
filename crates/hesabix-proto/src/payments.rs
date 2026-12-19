@@ -1,4 +1,4 @@
-//! Iranian payment gateway (Zarinpal, Zibal, IDPay, DigiPay) DTOs and callback contracts.
+//! Iranian payment gateway (Zarinpal, Zibal, IDPay, DigiPay, IranDargah) DTOs and callback contracts.
 
 use chrono::{DateTime, Utc};
 use hesabix_core::ids::{
@@ -20,6 +20,8 @@ pub enum PaymentGatewayProvider {
     Idpay,
     /// DigiPay / SnappPay-compatible merchant gateway (`api.mydigipay.com`).
     Digipay,
+    /// IranDargah IPG v2 (`ipg.irandargah.com` / `sandbox.irandargah.com`).
+    Irandargah,
 }
 
 impl PaymentGatewayProvider {
@@ -31,6 +33,7 @@ impl PaymentGatewayProvider {
             Self::Zibal => "zibal",
             Self::Idpay => "idpay",
             Self::Digipay => "digipay",
+            Self::Irandargah => "irandargah",
         }
     }
 }

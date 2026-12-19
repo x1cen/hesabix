@@ -185,6 +185,34 @@ async fn payment_gateway_sandbox_ssrf_and_constant_time_token_checks()
         allowed_provider_host(PaymentGatewayProvider::Digipay, false),
         "api.mydigipay.com"
     );
+    assert_eq!(
+        allowed_provider_host(PaymentGatewayProvider::Irandargah, false),
+        "ipg.irandargah.com"
+    );
+    assert_eq!(
+        allowed_provider_host(PaymentGatewayProvider::Irandargah, true),
+        "sandbox.irandargah.com"
+    );
+    assert!(is_allowlisted_provider_url(
+        PaymentGatewayProvider::Irandargah,
+        false,
+        "https://ipg.irandargah.com/v2/payments"
+    ));
+    assert!(is_allowlisted_provider_url(
+        PaymentGatewayProvider::Irandargah,
+        true,
+        "https://sandbox.irandargah.com/v2/payments"
+    ));
+    assert!(!is_allowlisted_provider_url(
+        PaymentGatewayProvider::Irandargah,
+        false,
+        "https://evil.example/v2/payments"
+    ));
+    assert!(!is_allowlisted_provider_url(
+        PaymentGatewayProvider::Irandargah,
+        false,
+        "http://ipg.irandargah.com/v2/payments"
+    ));
     assert!(validate_callback_base_url("https://pay.hesabix.ir", false).is_ok());
     assert!(validate_callback_base_url("http://evil.example", false).is_err());
     assert!(validate_callback_base_url("http://localhost:8080", true).is_ok());
@@ -195,12 +223,13 @@ async fn payment_gateway_sandbox_ssrf_and_constant_time_token_checks()
     assert!(!verify_callback_token_ct("tampered-token", &digest));
     assert!(!verify_callback_token_ct("", &digest));
 
-    // All 4 Iranian gateways execute deterministic local sandbox request + verify.
+    // All 5 Iranian gateways execute deterministic local sandbox request + verify.
     for provider in [
         PaymentGatewayProvider::Zarinpal,
         PaymentGatewayProvider::Zibal,
         PaymentGatewayProvider::Idpay,
         PaymentGatewayProvider::Digipay,
+        PaymentGatewayProvider::Irandargah,
     ] {
         let gw = PaymentGatewaySecretRow {
             id: hesabix_core::ids::PaymentGatewayId::new_v7(),

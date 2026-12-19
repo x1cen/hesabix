@@ -1563,6 +1563,7 @@ fn parse_provider_slug(slug: &str) -> Option<PaymentGatewayProvider> {
         "zibal" => Some(PaymentGatewayProvider::Zibal),
         "idpay" => Some(PaymentGatewayProvider::Idpay),
         "digipay" => Some(PaymentGatewayProvider::Digipay),
+        "irandargah" => Some(PaymentGatewayProvider::Irandargah),
         _ => None,
     }
 }
@@ -1673,7 +1674,7 @@ async fn process_gateway_callback(
         .map(|s| s.to_ascii_uppercase());
     let explicitly_failed = matches!(
         gw_status_flag.as_deref(),
-        Some("NOK" | "CANCEL" | "CANCELLED" | "FAILED" | "0")
+        Some("NOK" | "CANCEL" | "CANCELLED" | "FAILED" | "FAIL" | "ERROR" | "0")
     );
     if explicitly_failed {
         repos::mark_payment_intent_status(&mut tx, intent_id, PaymentIntentStatus::Cancelled)

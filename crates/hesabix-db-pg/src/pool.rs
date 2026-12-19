@@ -17,7 +17,7 @@ pub async fn create_pg_pool(database_url: &str, max_connections: u32) -> Result<
     Ok(pool)
 }
 
-const MIGRATIONS: [(&str, &str); 8] = [
+const MIGRATIONS: [(&str, &str); 9] = [
     (
         "0001_identity_and_tenants",
         include_str!("../migrations/0001_identity_and_tenants.sql"),
@@ -49,6 +49,10 @@ const MIGRATIONS: [(&str, &str); 8] = [
     (
         "0008_sync_clients",
         include_str!("../migrations/0008_sync_clients.sql"),
+    ),
+    (
+        "0009_irandargah_gateway",
+        include_str!("../migrations/0009_irandargah_gateway.sql"),
     ),
 ];
 
