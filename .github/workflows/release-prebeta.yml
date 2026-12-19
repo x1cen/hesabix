@@ -520,16 +520,22 @@ jobs:
                     fi
                   done
                   ;;
-                */armeabi-v7a/*)
+                */armeabi-v7a/*|*/x86/*)
                   echo "Verified 32-bit ${abi}: ${so} LOAD segments present"
                   ;;
               esac
             done
 
             if [ "$abi" = "universal" ]; then
-              test "$SO_COUNT" -eq 3
+              test -f "$OUT_DIR/lib/arm64-v8a/libhesabix_android_ffi.so"
+              test -f "$OUT_DIR/lib/armeabi-v7a/libhesabix_android_ffi.so"
+              test -f "$OUT_DIR/lib/x86_64/libhesabix_android_ffi.so"
+              test "$SO_COUNT" -ge 3
             else
-              test "$SO_COUNT" -eq 1
+              test -f "$OUT_DIR/lib/${abi}/libhesabix_android_ffi.so"
+              ABI_DIRS="$(find "$OUT_DIR/lib" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+              test "$ABI_DIRS" -eq 1
+              test "$SO_COUNT" -ge 1
             fi
             "$AAPT2" dump badging "$APK_DEST" | grep -q "package: name='ir.hesabix.app'"
           done
