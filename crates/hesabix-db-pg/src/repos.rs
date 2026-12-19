@@ -14,17 +14,24 @@ use hesabix_core::entities::{
 use hesabix_core::hlc::Hlc;
 use hesabix_core::ids::{
     AccountId, ApiKeyId, BankAccountId, BusinessId, CashRegisterId, CategoryId, CheckId,
-    ConflictId, CurrencyId, DeviceId, DocumentId, FiscalYearId, OpId, PersonGroupId, PersonId,
-    PettyCashId, ProductId, SessionFamilyId, UserId, WarehouseDocumentId, WarehouseId,
+    ConflictId, CurrencyId, DeviceId, DocumentId, DocumentLineId, FiscalYearId, OpId,
+    PaymentGatewayId, PaymentIntentId, PersonGroupId, PersonId, PettyCashId, ProductId, ProjectId,
+    SessionFamilyId, TaxRateId, UserId, WarehouseDocumentId, WarehouseId,
 };
-use hesabix_core::ledger::{DocumentStatus, DocumentType, JournalDocument};
-use hesabix_core::money::{BaseMoney, CurrencyRounding, Money, Quantity};
+use hesabix_core::inventory::StockMovement;
+use hesabix_core::ledger::{DocumentLine, DocumentStatus, DocumentType, JournalDocument};
+use hesabix_core::money::{BaseMoney, CurrencyRounding, ExchangeRate, Money, Quantity};
 use hesabix_core::rbac::{PermissionFlag, PermissionSet};
+use hesabix_core::tax::{VatPeriodSummary, summarize_vat};
 use hesabix_proto::accounting::{
     AccountDto, AccountLedgerRowDto, BalanceSheetReportDto, BankAccountDto, BusinessDto,
-    CashRegisterDto, CategoryDto, CheckDto, CurrencyDto, DashboardSummaryDto, DocumentSummaryDto,
-    FiscalYearDto, PersonDto, PersonGroupDto, PettyCashDto, PnlReportDto, ProductDto,
-    TrialBalanceRowDto, WarehouseDocDto, WarehouseDocLineDto, WarehouseDto,
+    CashRegisterDto, CategoryDto, CheckDto, CurrencyDto, DashboardSummaryDto, DocumentDto,
+    DocumentLineDto, DocumentSummaryDto, FiscalYearDto, PersonDto, PersonGroupDto, PettyCashDto,
+    PnlReportDto, ProductDto, TaxRateDto, TrialBalanceRowDto, WarehouseDocDto, WarehouseDocLineDto,
+    WarehouseDto,
+};
+use hesabix_proto::payments::{
+    PaymentGatewayDto, PaymentGatewayProvider, PaymentIntentDto, PaymentIntentStatus,
 };
 use hesabix_proto::sync::{ConflictReason, ConflictResolution, SyncConflictDto, SyncOpKind};
 use rust_decimal::Decimal;
@@ -1887,4 +1894,1483 @@ pub async fn balance_sheet_report(tx: &mut TenantTx<'_>) -> Result<BalanceSheetR
         liabilities_base: BaseMoney::from_decimal(liab),
         equity_base: BaseMoney::from_decimal(eq + np),
     })
+}
+
+fn map_delete_err(entity: &str, err: sqlx::Error) -> DbError {
+    if DbError::is_fk_violation(&err) {
+        DbError::Conflict(format!("{entity} is referenced by existing records"))
+    } else {
+        DbError::Sqlx(err)
+    }
+}
+
+fn map_write_err(entity: &str, err: sqlx::Error) -> DbError {
+    if DbError::is_unique_violation(&err) {
+        DbError::Conflict(format!("{entity} unique constraint conflict"))
+    } else if DbError::is_fk_violation(&err) {
+        DbError::Conflict(format!("{entity} references missing record"))
+    } else {
+        DbError::Sqlx(err)
+    }
+}
+
+/// Persists structured metadata (`taxable_base`, `output_vat_base`, `input_vat_base`) on a document.
+pub async fn update_document_extra_info(
+    tx: &mut TenantTx<'_>,
+    doc_id: DocumentId,
+    extra_info: &serde_json::Value,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE documents SET extra_info = $3, updated_at = NOW() WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(doc_id.as_uuid())
+    .bind(extra_info)
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Fetches a single Chart of Accounts entry inside a tenant transaction.
+pub async fn get_account(
+    tx: &mut TenantTx<'_>,
+    id: AccountId,
+) -> Result<Option<AccountDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, parent_id, code, name, account_type, version FROM accounts WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let parent_id: Option<Uuid> = r.try_get("parent_id")?;
+    let at_s: String = r.try_get("account_type")?;
+    Ok(Some(AccountDto {
+        id: AccountId::from_uuid(r.try_get("id")?),
+        parent_id: parent_id.map(AccountId::from_uuid),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        account_type: serde_json::from_value(serde_json::Value::String(at_s))?,
+        version: r.try_get("version")?,
+    }))
+}
+
+/// Updates an existing account inside a tenant transaction.
+pub async fn update_account(
+    tx: &mut TenantTx<'_>,
+    id: AccountId,
+    parent_id: Option<AccountId>,
+    code: &str,
+    name: &str,
+    account_type: AccountType,
+    hlc: Hlc,
+) -> Result<Option<AccountDto>, DbError> {
+    let at_s = enum_to_snake(&account_type)?;
+    let row = sqlx::query(
+        "UPDATE accounts SET parent_id = $3, code = $4, name = $5, account_type = $6,
+         version = version + 1, hlc_ms = $7, hlc_logical = $8, hlc_node = $9, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING id, parent_id, code, name, account_type, version",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(parent_id.map(|p| p.as_uuid()))
+    .bind(code.trim())
+    .bind(name.trim())
+    .bind(at_s)
+    .bind(i64::try_from(hlc.physical_ms).unwrap_or(0))
+    .bind(i32::from(hlc.logical))
+    .bind(i64::from_ne_bytes(hlc.node_id.to_ne_bytes()))
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("account", e))?;
+    let Some(r) = row else { return Ok(None) };
+    let parent_id: Option<Uuid> = r.try_get("parent_id")?;
+    let at_out: String = r.try_get("account_type")?;
+    let version: i64 = r.try_get("version")?;
+    let dto = AccountDto {
+        id: AccountId::from_uuid(r.try_get("id")?),
+        parent_id: parent_id.map(AccountId::from_uuid),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        account_type: serde_json::from_value(serde_json::Value::String(at_out))?,
+        version,
+    };
+    let payload = serde_json::to_value(&dto)?;
+    append_event(
+        tx,
+        "account",
+        dto.id.as_uuid(),
+        SyncOpKind::UpdateFields,
+        version,
+        hlc,
+        &payload,
+    )
+    .await?;
+    Ok(Some(dto))
+}
+
+/// Deletes an account if unreferenced by journal lines or child accounts.
+pub async fn delete_account(tx: &mut TenantTx<'_>, id: AccountId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM accounts WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("account", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single person record inside a tenant transaction.
+pub async fn get_person(tx: &mut TenantTx<'_>, id: PersonId) -> Result<Option<PersonDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, person_group_id, code, alias_name, person_types, phone, email, address, national_id, version
+         FROM persons WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let pg_id: Option<Uuid> = r.try_get("person_group_id")?;
+    let raw_types: Vec<String> = r.try_get("person_types")?;
+    let mut person_types = Vec::with_capacity(raw_types.len());
+    for t in raw_types {
+        person_types.push(serde_json::from_value(serde_json::Value::String(t))?);
+    }
+    Ok(Some(PersonDto {
+        id: PersonId::from_uuid(r.try_get("id")?),
+        person_group_id: pg_id.map(PersonGroupId::from_uuid),
+        code: r.try_get("code")?,
+        alias_name: r.try_get("alias_name")?,
+        person_types,
+        phone: r.try_get("phone")?,
+        email: r.try_get("email")?,
+        address: r.try_get("address")?,
+        national_id: r.try_get("national_id")?,
+        version: r.try_get("version")?,
+    }))
+}
+
+/// Updates a person record inside a tenant transaction.
+pub async fn update_person(
+    tx: &mut TenantTx<'_>,
+    dto: &PersonDto,
+    hlc: Hlc,
+) -> Result<Option<PersonDto>, DbError> {
+    let mut types_str = Vec::with_capacity(dto.person_types.len());
+    for t in &dto.person_types {
+        types_str.push(enum_to_snake(t)?);
+    }
+    let row = sqlx::query(
+        "UPDATE persons SET person_group_id = $3, code = $4, alias_name = $5, person_types = $6,
+         phone = $7, email = $8, address = $9, national_id = $10, version = version + 1,
+         hlc_ms = $11, hlc_logical = $12, hlc_node = $13, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING version",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.id.as_uuid())
+    .bind(dto.person_group_id.map(|g| g.as_uuid()))
+    .bind(dto.code.trim())
+    .bind(dto.alias_name.trim())
+    .bind(&types_str)
+    .bind(dto.phone.as_deref())
+    .bind(dto.email.as_deref())
+    .bind(dto.address.as_deref())
+    .bind(dto.national_id.as_deref())
+    .bind(i64::try_from(hlc.physical_ms).unwrap_or(0))
+    .bind(i32::from(hlc.logical))
+    .bind(i64::from_ne_bytes(hlc.node_id.to_ne_bytes()))
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("person", e))?;
+    let Some(r) = row else { return Ok(None) };
+    let mut updated = dto.clone();
+    updated.version = r.try_get("version")?;
+    let payload = serde_json::to_value(&updated)?;
+    append_event(
+        tx,
+        "person",
+        updated.id.as_uuid(),
+        SyncOpKind::UpdateFields,
+        updated.version,
+        hlc,
+        &payload,
+    )
+    .await?;
+    Ok(Some(updated))
+}
+
+/// Deletes a person record inside a tenant transaction.
+pub async fn delete_person(tx: &mut TenantTx<'_>, id: PersonId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM persons WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("person", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single product/service record inside a tenant transaction.
+pub async fn get_product(
+    tx: &mut TenantTx<'_>,
+    id: ProductId,
+) -> Result<Option<ProductDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, category_id, code, name, item_type, sale_price, purchase_price, barcode, unit, version
+         FROM products WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let cat: Option<Uuid> = r.try_get("category_id")?;
+    let it_s: String = r.try_get("item_type")?;
+    let sale: Decimal = r.try_get("sale_price")?;
+    let buy: Decimal = r.try_get("purchase_price")?;
+    Ok(Some(ProductDto {
+        id: ProductId::from_uuid(r.try_get("id")?),
+        category_id: cat.map(CategoryId::from_uuid),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        item_type: serde_json::from_value(serde_json::Value::String(it_s))?,
+        sale_price: Money::from_decimal(sale),
+        purchase_price: Money::from_decimal(buy),
+        barcode: r.try_get("barcode")?,
+        unit: r.try_get("unit")?,
+        version: r.try_get("version")?,
+    }))
+}
+
+/// Updates a product/service record inside a tenant transaction.
+pub async fn update_product(
+    tx: &mut TenantTx<'_>,
+    dto: &ProductDto,
+    hlc: Hlc,
+) -> Result<Option<ProductDto>, DbError> {
+    let it_s = enum_to_snake(&dto.item_type)?;
+    let row = sqlx::query(
+        "UPDATE products SET category_id = $3, code = $4, name = $5, item_type = $6,
+         sale_price = $7, purchase_price = $8, barcode = $9, unit = $10, version = version + 1,
+         hlc_ms = $11, hlc_logical = $12, hlc_node = $13, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING version",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.id.as_uuid())
+    .bind(dto.category_id.map(|c| c.as_uuid()))
+    .bind(dto.code.trim())
+    .bind(dto.name.trim())
+    .bind(it_s)
+    .bind(dto.sale_price.value())
+    .bind(dto.purchase_price.value())
+    .bind(dto.barcode.as_deref())
+    .bind(dto.unit.trim())
+    .bind(i64::try_from(hlc.physical_ms).unwrap_or(0))
+    .bind(i32::from(hlc.logical))
+    .bind(i64::from_ne_bytes(hlc.node_id.to_ne_bytes()))
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("product", e))?;
+    let Some(r) = row else { return Ok(None) };
+    let mut updated = dto.clone();
+    updated.version = r.try_get("version")?;
+    let payload = serde_json::to_value(&updated)?;
+    append_event(
+        tx,
+        "product",
+        updated.id.as_uuid(),
+        SyncOpKind::UpdateFields,
+        updated.version,
+        hlc,
+        &payload,
+    )
+    .await?;
+    Ok(Some(updated))
+}
+
+/// Deletes a product/service record inside a tenant transaction.
+pub async fn delete_product(tx: &mut TenantTx<'_>, id: ProductId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM products WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("product", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single warehouse record.
+pub async fn get_warehouse(
+    tx: &mut TenantTx<'_>,
+    id: WarehouseId,
+) -> Result<Option<WarehouseDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, code, name, is_active, version FROM warehouses WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(WarehouseDto {
+        id: WarehouseId::from_uuid(r.try_get("id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        is_active: r.try_get("is_active")?,
+        version: r.try_get("version")?,
+    }))
+}
+
+/// Updates a warehouse record.
+pub async fn update_warehouse(
+    tx: &mut TenantTx<'_>,
+    id: WarehouseId,
+    code: &str,
+    name: &str,
+    is_active: bool,
+    hlc: Hlc,
+) -> Result<Option<WarehouseDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE warehouses SET code = $3, name = $4, is_active = $5, version = version + 1,
+         hlc_ms = $6, hlc_logical = $7, hlc_node = $8, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING version",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(code.trim())
+    .bind(name.trim())
+    .bind(is_active)
+    .bind(i64::try_from(hlc.physical_ms).unwrap_or(0))
+    .bind(i32::from(hlc.logical))
+    .bind(i64::from_ne_bytes(hlc.node_id.to_ne_bytes()))
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("warehouse", e))?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(WarehouseDto {
+        id,
+        code: code.trim().to_owned(),
+        name: name.trim().to_owned(),
+        is_active,
+        version: r.try_get("version")?,
+    }))
+}
+
+/// Deletes a warehouse if unreferenced.
+pub async fn delete_warehouse(tx: &mut TenantTx<'_>, id: WarehouseId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM warehouses WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("warehouse", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Updates a product category.
+pub async fn update_category(
+    tx: &mut TenantTx<'_>,
+    id: CategoryId,
+    parent_id: Option<CategoryId>,
+    name: &str,
+) -> Result<Option<CategoryDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE categories SET parent_id = $3, name = $4 WHERE business_id = $1 AND id = $2
+         RETURNING id, parent_id, name",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(parent_id.map(|p| p.as_uuid()))
+    .bind(name.trim())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("category", e))?;
+    let Some(r) = row else { return Ok(None) };
+    let pid: Option<Uuid> = r.try_get("parent_id")?;
+    Ok(Some(CategoryDto {
+        id: CategoryId::from_uuid(r.try_get("id")?),
+        parent_id: pid.map(CategoryId::from_uuid),
+        name: r.try_get("name")?,
+    }))
+}
+
+/// Deletes a product category.
+pub async fn delete_category(tx: &mut TenantTx<'_>, id: CategoryId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM categories WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("category", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Updates a person group.
+pub async fn update_person_group(
+    tx: &mut TenantTx<'_>,
+    id: PersonGroupId,
+    name: &str,
+) -> Result<Option<PersonGroupDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE person_groups SET name = $3 WHERE business_id = $1 AND id = $2 RETURNING id, name",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(name.trim())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("person_group", e))?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(PersonGroupDto {
+        id: PersonGroupId::from_uuid(r.try_get("id")?),
+        name: r.try_get("name")?,
+    }))
+}
+
+/// Deletes a person group.
+pub async fn delete_person_group(
+    tx: &mut TenantTx<'_>,
+    id: PersonGroupId,
+) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM person_groups WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("person_group", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single bank account.
+pub async fn get_bank_account(
+    tx: &mut TenantTx<'_>,
+    id: BankAccountId,
+) -> Result<Option<BankAccountDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, currency_id, code, name, account_number, sheba_number, card_number, is_active
+         FROM bank_accounts WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(BankAccountDto {
+        id: BankAccountId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        account_number: r.try_get("account_number")?,
+        sheba_number: r.try_get("sheba_number")?,
+        card_number: r.try_get("card_number")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Updates a bank account.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_bank_account(
+    tx: &mut TenantTx<'_>,
+    id: BankAccountId,
+    code: &str,
+    name: &str,
+    account_number: Option<&str>,
+    sheba_number: Option<&str>,
+    card_number: Option<&str>,
+    is_active: bool,
+) -> Result<Option<BankAccountDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE bank_accounts SET code = $3, name = $4, account_number = $5, sheba_number = $6,
+         card_number = $7, is_active = $8, version = version + 1, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING id, currency_id, code, name, account_number, sheba_number, card_number, is_active",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(code.trim())
+    .bind(name.trim())
+    .bind(account_number)
+    .bind(sheba_number)
+    .bind(card_number)
+    .bind(is_active)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("bank_account", e))?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(BankAccountDto {
+        id: BankAccountId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        account_number: r.try_get("account_number")?,
+        sheba_number: r.try_get("sheba_number")?,
+        card_number: r.try_get("card_number")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Deletes a bank account if unreferenced.
+pub async fn delete_bank_account(
+    tx: &mut TenantTx<'_>,
+    id: BankAccountId,
+) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM bank_accounts WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("bank_account", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single cash register.
+pub async fn get_cash_register(
+    tx: &mut TenantTx<'_>,
+    id: CashRegisterId,
+) -> Result<Option<CashRegisterDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, currency_id, code, name, is_active FROM cash_registers WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(CashRegisterDto {
+        id: CashRegisterId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Updates a cash register.
+pub async fn update_cash_register(
+    tx: &mut TenantTx<'_>,
+    id: CashRegisterId,
+    code: &str,
+    name: &str,
+    is_active: bool,
+) -> Result<Option<CashRegisterDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE cash_registers SET code = $3, name = $4, is_active = $5, version = version + 1, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING id, currency_id, code, name, is_active",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(code.trim())
+    .bind(name.trim())
+    .bind(is_active)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("cash_register", e))?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(CashRegisterDto {
+        id: CashRegisterId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Deletes a cash register if unreferenced.
+pub async fn delete_cash_register(
+    tx: &mut TenantTx<'_>,
+    id: CashRegisterId,
+) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM cash_registers WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("cash_register", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a single petty cash fund.
+pub async fn get_petty_cash(
+    tx: &mut TenantTx<'_>,
+    id: PettyCashId,
+) -> Result<Option<PettyCashDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, currency_id, code, name, is_active FROM petty_cash WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(PettyCashDto {
+        id: PettyCashId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Updates a petty cash fund.
+pub async fn update_petty_cash(
+    tx: &mut TenantTx<'_>,
+    id: PettyCashId,
+    code: &str,
+    name: &str,
+    is_active: bool,
+) -> Result<Option<PettyCashDto>, DbError> {
+    let row = sqlx::query(
+        "UPDATE petty_cash SET code = $3, name = $4, is_active = $5, version = version + 1, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2
+         RETURNING id, currency_id, code, name, is_active",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(code.trim())
+    .bind(name.trim())
+    .bind(is_active)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|e| map_write_err("petty_cash", e))?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some(PettyCashDto {
+        id: PettyCashId::from_uuid(r.try_get("id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        code: r.try_get("code")?,
+        name: r.try_get("name")?,
+        is_active: r.try_get("is_active")?,
+    }))
+}
+
+/// Deletes a petty cash fund if unreferenced.
+pub async fn delete_petty_cash(tx: &mut TenantTx<'_>, id: PettyCashId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM petty_cash WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("petty_cash", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Fetches a full accounting document together with all journal lines.
+pub async fn get_document_full(
+    tx: &mut TenantTx<'_>,
+    id: DocumentId,
+) -> Result<Option<DocumentDto>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, fiscal_year_id, currency_id, project_id, code, provisional_code,
+                document_date, document_type, status, is_proforma, description
+         FROM documents WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let dt_s: String = r.try_get("document_type")?;
+    let st_s: String = r.try_get("status")?;
+    let proj: Option<Uuid> = r.try_get("project_id")?;
+
+    let line_rows = sqlx::query(
+        "SELECT id, account_id, person_id, product_id, bank_account_id, cash_register_id,
+                petty_cash_id, check_id, quantity, debit, credit, exchange_rate, debit_base, credit_base, description
+         FROM document_lines WHERE business_id = $1 AND document_id = $2 ORDER BY id ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+
+    let mut lines = Vec::with_capacity(line_rows.len());
+    for lr in line_rows {
+        let p: Option<Uuid> = lr.try_get("person_id")?;
+        let pr: Option<Uuid> = lr.try_get("product_id")?;
+        let ba: Option<Uuid> = lr.try_get("bank_account_id")?;
+        let cr: Option<Uuid> = lr.try_get("cash_register_id")?;
+        let pc: Option<Uuid> = lr.try_get("petty_cash_id")?;
+        let ck: Option<Uuid> = lr.try_get("check_id")?;
+        let q: Option<Decimal> = lr.try_get("quantity")?;
+        lines.push(DocumentLineDto {
+            id: DocumentLineId::from_uuid(lr.try_get("id")?),
+            account_id: AccountId::from_uuid(lr.try_get("account_id")?),
+            person_id: p.map(PersonId::from_uuid),
+            product_id: pr.map(ProductId::from_uuid),
+            bank_account_id: ba.map(BankAccountId::from_uuid),
+            cash_register_id: cr.map(CashRegisterId::from_uuid),
+            petty_cash_id: pc.map(PettyCashId::from_uuid),
+            check_id: ck.map(CheckId::from_uuid),
+            quantity: q.map(Quantity::from_decimal),
+            debit: Money::from_decimal(lr.try_get("debit")?),
+            credit: Money::from_decimal(lr.try_get("credit")?),
+            exchange_rate: ExchangeRate::from_decimal(lr.try_get("exchange_rate")?),
+            debit_base: BaseMoney::from_decimal(lr.try_get("debit_base")?),
+            credit_base: BaseMoney::from_decimal(lr.try_get("credit_base")?),
+            description: lr.try_get("description")?,
+        });
+    }
+
+    Ok(Some(DocumentDto {
+        id: DocumentId::from_uuid(r.try_get("id")?),
+        fiscal_year_id: FiscalYearId::from_uuid(r.try_get("fiscal_year_id")?),
+        currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+        project_id: proj.map(ProjectId::from_uuid),
+        code: Some(r.try_get("code")?),
+        provisional_code: r.try_get("provisional_code")?,
+        document_date: r.try_get("document_date")?,
+        document_type: serde_json::from_value(serde_json::Value::String(dt_s))?,
+        status: serde_json::from_value(serde_json::Value::String(st_s))?,
+        is_proforma: r.try_get("is_proforma")?,
+        description: r.try_get("description")?,
+        lines,
+    }))
+}
+
+/// Posts an immutable reversal document with flipped debits/credits and marks the original `reversed`.
+pub async fn reverse_document(
+    tx: &mut TenantTx<'_>,
+    original_id: DocumentId,
+    user_id: UserId,
+    reversal_date: Option<NaiveDate>,
+    reason: Option<&str>,
+    hlc: Hlc,
+) -> Result<(DocumentId, String, i64), DbError> {
+    let orig = get_document_full(tx, original_id)
+        .await?
+        .ok_or_else(|| DbError::NotFound("document not found".to_owned()))?;
+    if orig.status != DocumentStatus::Posted {
+        return Err(DbError::Conflict(
+            "only posted documents can be reversed".to_owned(),
+        ));
+    }
+    let rev_id = DocumentId::new_v7();
+    let rev_lines: Vec<DocumentLine> = orig
+        .lines
+        .iter()
+        .map(|l| DocumentLine {
+            id: DocumentLineId::new_v7(),
+            account_id: l.account_id,
+            person_id: l.person_id,
+            product_id: l.product_id,
+            bank_account_id: l.bank_account_id,
+            cash_register_id: l.cash_register_id,
+            petty_cash_id: l.petty_cash_id,
+            check_id: l.check_id,
+            quantity: l.quantity.map(|q| Quantity::from_decimal(-q.value())),
+            debit: l.credit,
+            credit: l.debit,
+            exchange_rate: l.exchange_rate,
+            debit_base: l.credit_base,
+            credit_base: l.debit_base,
+            description: l.description.clone(),
+        })
+        .collect();
+    let rev_doc = JournalDocument {
+        id: rev_id,
+        business_id: tx.business_id(),
+        fiscal_year_id: orig.fiscal_year_id,
+        currency_id: orig.currency_id,
+        created_by_user_id: user_id,
+        project_id: orig.project_id,
+        code: None,
+        provisional_code: None,
+        document_date: reversal_date.unwrap_or(orig.document_date),
+        registered_at: Utc::now(),
+        document_type: DocumentType::Reversal,
+        status: DocumentStatus::Posted,
+        is_proforma: false,
+        description: Some(format!(
+            "Reversal of {}{}",
+            orig.code.unwrap_or_else(|| original_id.to_string()),
+            reason.map(|r| format!(": {r}")).unwrap_or_default()
+        )),
+        lines: rev_lines,
+    };
+    let (rev_code, seq) = insert_posted_document(tx, &rev_doc, hlc).await?;
+    sqlx::query(
+        "UPDATE documents SET status = 'reversed', version = version + 1, updated_at = NOW()
+         WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(original_id.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    Ok((rev_id, rev_code, seq))
+}
+
+/// Fetches the tenant's negative inventory policy and active fiscal year valuation method.
+pub async fn get_inventory_policy_and_method(
+    tx: &mut TenantTx<'_>,
+) -> Result<(InventoryNegativePolicy, InventoryValuationMethod), DbError> {
+    let pol_s: String =
+        sqlx::query_scalar("SELECT inventory_negative_policy FROM businesses WHERE id = $1")
+            .bind(tx.business_id().as_uuid())
+            .fetch_one(tx.conn())
+            .await?;
+    let neg_policy: InventoryNegativePolicy =
+        serde_json::from_value(serde_json::Value::String(pol_s))?;
+    let method_opt: Option<String> = sqlx::query_scalar(
+        "SELECT inventory_valuation_method FROM fiscal_years
+         WHERE business_id = $1 ORDER BY is_closed ASC, end_date DESC LIMIT 1",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let method = match method_opt {
+        Some(m) => serde_json::from_value(serde_json::Value::String(m))?,
+        None => InventoryValuationMethod::Fifo,
+    };
+    Ok((neg_policy, method))
+}
+
+/// Acquires a row-level `FOR UPDATE` lock on a product inside the tenant transaction
+/// to serialize concurrent outbound inventory deductions and prevent overselling.
+pub async fn lock_product_for_stock(
+    tx: &mut TenantTx<'_>,
+    product_id: ProductId,
+) -> Result<(), DbError> {
+    sqlx::query("SELECT id FROM products WHERE business_id = $1 AND id = $2 FOR UPDATE")
+        .bind(tx.business_id().as_uuid())
+        .bind(product_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await?;
+    Ok(())
+}
+
+/// Lists chronological stock movements from posted `warehouse_documents` for a product.
+pub async fn list_product_stock_movements(
+    tx: &mut TenantTx<'_>,
+    product_id: ProductId,
+    warehouse_filter: Option<WarehouseId>,
+) -> Result<Vec<StockMovement>, DbError> {
+    let rows = sqlx::query(
+        "SELECT wd.document_date, wd.code, wd.doc_type, wd.warehouse_id_from, wd.warehouse_id_to,
+                wl.quantity, wl.unit_cost_base
+         FROM warehouse_document_lines wl
+         JOIN warehouse_documents wd
+           ON wd.business_id = wl.business_id AND wd.id = wl.warehouse_document_id
+         WHERE wl.business_id = $1 AND wl.product_id = $2 AND wd.status = 'posted'
+         ORDER BY wd.document_date ASC, wd.created_at ASC, wd.code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(product_id.as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+
+    let mut out = Vec::new();
+    for r in rows {
+        let doc_date: NaiveDate = r.try_get("document_date")?;
+        let code: String = r.try_get("code")?;
+        let dt_s: String = r.try_get("doc_type")?;
+        let wf: Option<Uuid> = r.try_get("warehouse_id_from")?;
+        let wt: Option<Uuid> = r.try_get("warehouse_id_to")?;
+        let qty: Decimal = r.try_get("quantity")?;
+        let cost: Option<Decimal> = r.try_get("unit_cost_base")?;
+        let delta = match (dt_s.as_str(), warehouse_filter.map(|w| w.as_uuid())) {
+            ("receipt" | "production_in" | "adjustment", None) => qty,
+            ("receipt" | "production_in" | "adjustment", Some(w)) if wt == Some(w) => qty,
+            ("issue" | "production_out", None) => -qty,
+            ("issue" | "production_out", Some(w)) if wf == Some(w) => -qty,
+            ("transfer", Some(w)) if wf == Some(w) && wt != Some(w) => -qty,
+            ("transfer", Some(w)) if wt == Some(w) && wf != Some(w) => qty,
+            _ => continue,
+        };
+        out.push(StockMovement {
+            date: doc_date,
+            product_id,
+            quantity_delta: Quantity::from_decimal(delta),
+            unit_cost_base: cost.map(BaseMoney::from_decimal),
+            reference: code,
+        });
+    }
+    Ok(out)
+}
+
+/// Lists all tangible products (`item_type = 'product'`) for batch inventory valuation.
+pub async fn list_tangible_products(
+    tx: &mut TenantTx<'_>,
+) -> Result<Vec<(ProductId, String, String, String)>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, code, name, unit FROM products
+         WHERE business_id = $1 AND item_type = 'product' ORDER BY code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push((
+            ProductId::from_uuid(r.try_get("id")?),
+            r.try_get("code")?,
+            r.try_get("name")?,
+            r.try_get("unit")?,
+        ));
+    }
+    Ok(out)
+}
+
+/// Lists configured tenant tax/VAT rates.
+pub async fn list_tax_rates(tx: &mut TenantTx<'_>) -> Result<Vec<TaxRateDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, code, name, rate_percent, mode, is_default, is_active
+         FROM tax_rates WHERE business_id = $1 ORDER BY is_default DESC, code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mode_s: String = r.try_get("mode")?;
+        out.push(TaxRateDto {
+            id: TaxRateId::from_uuid(r.try_get("id")?),
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+            rate_percent: r.try_get("rate_percent")?,
+            mode: serde_json::from_value(serde_json::Value::String(mode_s))?,
+            is_default: r.try_get("is_default")?,
+            is_active: r.try_get("is_active")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a tenant tax/VAT rate.
+pub async fn create_tax_rate(
+    tx: &mut TenantTx<'_>,
+    dto: &TaxRateDto,
+) -> Result<TaxRateDto, DbError> {
+    let mode_s = enum_to_snake(&dto.mode)?;
+    if dto.is_default {
+        sqlx::query("UPDATE tax_rates SET is_default = FALSE WHERE business_id = $1")
+            .bind(tx.business_id().as_uuid())
+            .execute(tx.conn())
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO tax_rates (id, business_id, code, name, rate_percent, mode, is_default, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.code.trim())
+    .bind(dto.name.trim())
+    .bind(dto.rate_percent)
+    .bind(mode_s)
+    .bind(dto.is_default)
+    .bind(dto.is_active)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| map_write_err("tax_rate", e))?;
+    Ok(dto.clone())
+}
+
+/// Deletes a tenant tax/VAT rate.
+pub async fn delete_tax_rate(tx: &mut TenantTx<'_>, id: TaxRateId) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM tax_rates WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Computes exact seasonal VAT summary from posted invoices' `extra_info` metadata.
+pub async fn vat_period_summary(
+    tx: &mut TenantTx<'_>,
+    from_date: NaiveDate,
+    to_date: NaiveDate,
+) -> Result<VatPeriodSummary, DbError> {
+    let rows = sqlx::query(
+        "SELECT document_type, extra_info FROM documents
+         WHERE business_id = $1 AND status = 'posted'
+           AND document_date >= $2 AND document_date <= $3
+           AND document_type IN ('invoice_sales', 'invoice_sales_return', 'invoice_purchase', 'invoice_purchase_return')",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(from_date)
+    .bind(to_date)
+    .fetch_all(tx.conn())
+    .await?;
+
+    let mut sales_base = Decimal::ZERO;
+    let mut output_vat = Decimal::ZERO;
+    let mut purch_base = Decimal::ZERO;
+    let mut input_vat = Decimal::ZERO;
+
+    let parse_field = |v: &serde_json::Value, key: &str| -> Decimal {
+        v.get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| s.parse::<Decimal>().ok())
+            .unwrap_or(Decimal::ZERO)
+    };
+
+    for r in &rows {
+        let dt: String = r.try_get("document_type")?;
+        let extra: serde_json::Value = r.try_get("extra_info")?;
+        let sign = match dt.as_str() {
+            "invoice_sales_return" | "invoice_purchase_return" => -Decimal::ONE,
+            _ => Decimal::ONE,
+        };
+        match dt.as_str() {
+            "invoice_sales" | "invoice_sales_return" => {
+                sales_base += sign * parse_field(&extra, "taxable_base");
+                output_vat += sign * parse_field(&extra, "output_vat_base");
+            }
+            "invoice_purchase" | "invoice_purchase_return" => {
+                purch_base += sign * parse_field(&extra, "taxable_base");
+                input_vat += sign * parse_field(&extra, "input_vat_base");
+            }
+            _ => {}
+        }
+    }
+
+    Ok(summarize_vat(
+        from_date,
+        to_date,
+        BaseMoney::from_decimal(sales_base),
+        BaseMoney::from_decimal(output_vat),
+        BaseMoney::from_decimal(purch_base),
+        BaseMoney::from_decimal(input_vat),
+        i64::try_from(rows.len()).unwrap_or(0),
+    ))
+}
+
+/// Internal payment gateway record containing secrets for outbound API signing.
+#[derive(Debug, Clone)]
+pub struct PaymentGatewaySecretRow {
+    /// Gateway ID.
+    pub id: PaymentGatewayId,
+    /// Provider kind.
+    pub provider: PaymentGatewayProvider,
+    /// Display name.
+    pub display_name: String,
+    /// Raw merchant ID / terminal ID.
+    pub merchant_id: String,
+    /// Optional raw API secret.
+    pub api_secret: Option<String>,
+    /// Callback base URL.
+    pub callback_base_url: String,
+    /// Optional webhook secret.
+    pub webhook_secret: Option<String>,
+    /// Sandbox flag.
+    pub is_sandbox: bool,
+    /// Active flag.
+    pub is_active: bool,
+    /// Optional GL settlement account.
+    pub settlement_account_id: Option<AccountId>,
+}
+
+fn mask_merchant_id(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 6 {
+        return "****".to_owned();
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars
+        .iter()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{prefix}****{suffix}")
+}
+
+/// Lists configured payment gateways with masked merchant IDs and stripped secrets.
+pub async fn list_payment_gateways(
+    tx: &mut TenantTx<'_>,
+) -> Result<Vec<PaymentGatewayDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, provider, display_name, merchant_id, callback_base_url, is_sandbox, is_active, settlement_account_id, created_at
+         FROM payment_gateways WHERE business_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let p_s: String = r.try_get("provider")?;
+        let mid: String = r.try_get("merchant_id")?;
+        let sa: Option<Uuid> = r.try_get("settlement_account_id")?;
+        out.push(PaymentGatewayDto {
+            id: PaymentGatewayId::from_uuid(r.try_get("id")?),
+            provider: serde_json::from_value(serde_json::Value::String(p_s))?,
+            display_name: r.try_get("display_name")?,
+            merchant_id_masked: mask_merchant_id(&mid),
+            callback_base_url: r.try_get("callback_base_url")?,
+            is_sandbox: r.try_get("is_sandbox")?,
+            is_active: r.try_get("is_active")?,
+            settlement_account_id: sa.map(AccountId::from_uuid),
+            created_at: r.try_get("created_at")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Fetches a payment gateway with secrets strictly for outbound server-side verification.
+pub async fn get_payment_gateway_secret(
+    tx: &mut TenantTx<'_>,
+    id: PaymentGatewayId,
+) -> Result<Option<PaymentGatewaySecretRow>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, provider, display_name, merchant_id, api_secret, callback_base_url, webhook_secret,
+                is_sandbox, is_active, settlement_account_id
+         FROM payment_gateways WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let p_s: String = r.try_get("provider")?;
+    let sa: Option<Uuid> = r.try_get("settlement_account_id")?;
+    Ok(Some(PaymentGatewaySecretRow {
+        id: PaymentGatewayId::from_uuid(r.try_get("id")?),
+        provider: serde_json::from_value(serde_json::Value::String(p_s))?,
+        display_name: r.try_get("display_name")?,
+        merchant_id: r.try_get("merchant_id")?,
+        api_secret: r.try_get("api_secret")?,
+        callback_base_url: r.try_get("callback_base_url")?,
+        webhook_secret: r.try_get("webhook_secret")?,
+        is_sandbox: r.try_get("is_sandbox")?,
+        is_active: r.try_get("is_active")?,
+        settlement_account_id: sa.map(AccountId::from_uuid),
+    }))
+}
+
+/// Parameters for storing a tenant payment gateway configuration.
+pub struct NewPaymentGateway<'a> {
+    /// Gateway ID.
+    pub id: PaymentGatewayId,
+    /// Provider kind.
+    pub provider: PaymentGatewayProvider,
+    /// Display name.
+    pub display_name: &'a str,
+    /// Merchant/terminal ID.
+    pub merchant_id: &'a str,
+    /// Optional API secret.
+    pub api_secret: Option<&'a str>,
+    /// Public callback base URL.
+    pub callback_base_url: &'a str,
+    /// Optional webhook secret.
+    pub webhook_secret: Option<&'a str>,
+    /// Sandbox mode flag.
+    pub is_sandbox: bool,
+    /// Optional GL settlement account.
+    pub settlement_account_id: Option<AccountId>,
+}
+
+/// Creates a tenant payment gateway configuration.
+pub async fn create_payment_gateway(
+    tx: &mut TenantTx<'_>,
+    gw: &NewPaymentGateway<'_>,
+) -> Result<PaymentGatewayDto, DbError> {
+    let created_at = Utc::now();
+    sqlx::query(
+        "INSERT INTO payment_gateways (
+            id, business_id, provider, display_name, merchant_id, api_secret, callback_base_url,
+            webhook_secret, is_sandbox, is_active, settlement_account_id, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE,$10,$11,$11)",
+    )
+    .bind(gw.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(gw.provider.as_str())
+    .bind(gw.display_name.trim())
+    .bind(gw.merchant_id.trim())
+    .bind(gw.api_secret)
+    .bind(gw.callback_base_url.trim())
+    .bind(gw.webhook_secret)
+    .bind(gw.is_sandbox)
+    .bind(gw.settlement_account_id.map(|a| a.as_uuid()))
+    .bind(created_at)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| map_write_err("payment_gateway", e))?;
+    Ok(PaymentGatewayDto {
+        id: gw.id,
+        provider: gw.provider,
+        display_name: gw.display_name.trim().to_owned(),
+        merchant_id_masked: mask_merchant_id(gw.merchant_id.trim()),
+        callback_base_url: gw.callback_base_url.trim().to_owned(),
+        is_sandbox: gw.is_sandbox,
+        is_active: true,
+        settlement_account_id: gw.settlement_account_id,
+        created_at,
+    })
+}
+
+/// Deletes a payment gateway configuration if unreferenced by payment intents.
+pub async fn delete_payment_gateway(
+    tx: &mut TenantTx<'_>,
+    id: PaymentGatewayId,
+) -> Result<bool, DbError> {
+    let res = sqlx::query("DELETE FROM payment_gateways WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_delete_err("payment_gateway", e))?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Parameters for persisting a payment intent and its callback routing index.
+pub struct NewPaymentIntent<'a> {
+    /// Intent ID.
+    pub id: PaymentIntentId,
+    /// Gateway ID.
+    pub gateway_id: PaymentGatewayId,
+    /// Provider kind.
+    pub provider: PaymentGatewayProvider,
+    /// Amount in Rials.
+    pub amount_rial: Money,
+    /// Provider authority / track ID.
+    pub authority: &'a str,
+    /// SHA-256 hex digest of the random callback token.
+    pub callback_token_sha256: &'a str,
+    /// Redirect URL for the customer.
+    pub payment_url: &'a str,
+    /// Full callback URL handed to the provider.
+    pub callback_url: &'a str,
+    /// Description.
+    pub description: &'a str,
+    /// Optional linked document.
+    pub document_id: Option<DocumentId>,
+    /// Optional payer person.
+    pub person_id: Option<PersonId>,
+    /// Optional fiscal year for automatic receipt posting.
+    pub fiscal_year_id: Option<FiscalYearId>,
+    /// Optional currency for automatic receipt posting.
+    pub currency_id: Option<CurrencyId>,
+    /// Optional counterparty account for automatic receipt posting.
+    pub counterparty_account_id: Option<AccountId>,
+    /// Creator user ID.
+    pub created_by_user_id: UserId,
+}
+
+/// Inserts a payment intent and registers its global callback route atomically inside `tx`.
+pub async fn insert_payment_intent(
+    tx: &mut TenantTx<'_>,
+    input: &NewPaymentIntent<'_>,
+) -> Result<PaymentIntentDto, DbError> {
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO payment_intents (
+            id, business_id, gateway_id, provider, amount_rial, authority, callback_token_sha256,
+            status, payment_url, callback_url, description, document_id, person_id, fiscal_year_id,
+            currency_id, counterparty_account_id, created_by_user_id, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+    )
+    .bind(input.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(input.gateway_id.as_uuid())
+    .bind(input.provider.as_str())
+    .bind(input.amount_rial.value())
+    .bind(input.authority)
+    .bind(input.callback_token_sha256)
+    .bind(input.payment_url)
+    .bind(input.callback_url)
+    .bind(input.description)
+    .bind(input.document_id.map(|d| d.as_uuid()))
+    .bind(input.person_id.map(|p| p.as_uuid()))
+    .bind(input.fiscal_year_id.map(|f| f.as_uuid()))
+    .bind(input.currency_id.map(|c| c.as_uuid()))
+    .bind(input.counterparty_account_id.map(|a| a.as_uuid()))
+    .bind(input.created_by_user_id.as_uuid())
+    .bind(now)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| map_write_err("payment_intent", e))?;
+
+    sqlx::query(
+        "INSERT INTO payment_callback_routes (provider, authority, business_id, intent_id, callback_token_sha256, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(input.provider.as_str())
+    .bind(input.authority)
+    .bind(tx.business_id().as_uuid())
+    .bind(input.id.as_uuid())
+    .bind(input.callback_token_sha256)
+    .bind(now)
+    .execute(tx.conn())
+    .await
+    .map_err(|e| map_write_err("payment_callback_route", e))?;
+
+    Ok(PaymentIntentDto {
+        id: input.id,
+        gateway_id: input.gateway_id,
+        provider: input.provider,
+        amount_rial: input.amount_rial,
+        authority: input.authority.to_owned(),
+        status: PaymentIntentStatus::Pending,
+        ref_id: None,
+        card_pan_masked: None,
+        payment_url: input.payment_url.to_owned(),
+        callback_url: input.callback_url.to_owned(),
+        settled_document_id: None,
+        description: input.description.to_owned(),
+        created_at: now,
+        verified_at: None,
+    })
+}
+
+/// Full payment intent row including optional accounting settlement fields.
+#[derive(Debug, Clone)]
+pub struct PaymentIntentRecord {
+    /// Public DTO fields.
+    pub dto: PaymentIntentDto,
+    /// Optional linked invoice document.
+    pub document_id: Option<DocumentId>,
+    /// Optional payer person.
+    pub person_id: Option<PersonId>,
+    /// Optional fiscal year for settlement voucher.
+    pub fiscal_year_id: Option<FiscalYearId>,
+    /// Optional currency for settlement voucher.
+    pub currency_id: Option<CurrencyId>,
+    /// Optional counterparty GL account.
+    pub counterparty_account_id: Option<AccountId>,
+    /// User who initiated the intent.
+    pub created_by_user_id: UserId,
+}
+
+fn map_intent_row(r: &sqlx::postgres::PgRow) -> Result<PaymentIntentRecord, DbError> {
+    let p_s: String = r.try_get("provider")?;
+    let st_s: String = r.try_get("status")?;
+    let doc_id: Option<Uuid> = r.try_get("document_id")?;
+    let person_id: Option<Uuid> = r.try_get("person_id")?;
+    let fy_id: Option<Uuid> = r.try_get("fiscal_year_id")?;
+    let cur_id: Option<Uuid> = r.try_get("currency_id")?;
+    let cp_id: Option<Uuid> = r.try_get("counterparty_account_id")?;
+    let settled: Option<Uuid> = r.try_get("settled_document_id")?;
+    Ok(PaymentIntentRecord {
+        dto: PaymentIntentDto {
+            id: PaymentIntentId::from_uuid(r.try_get("id")?),
+            gateway_id: PaymentGatewayId::from_uuid(r.try_get("gateway_id")?),
+            provider: serde_json::from_value(serde_json::Value::String(p_s))?,
+            amount_rial: Money::from_decimal(r.try_get("amount_rial")?),
+            authority: r.try_get("authority")?,
+            status: serde_json::from_value(serde_json::Value::String(st_s))?,
+            ref_id: r.try_get("ref_id")?,
+            card_pan_masked: r.try_get("card_pan_masked")?,
+            payment_url: r.try_get("payment_url")?,
+            callback_url: r.try_get("callback_url")?,
+            settled_document_id: settled.map(DocumentId::from_uuid),
+            description: r.try_get("description")?,
+            created_at: r.try_get("created_at")?,
+            verified_at: r.try_get("verified_at")?,
+        },
+        document_id: doc_id.map(DocumentId::from_uuid),
+        person_id: person_id.map(PersonId::from_uuid),
+        fiscal_year_id: fy_id.map(FiscalYearId::from_uuid),
+        currency_id: cur_id.map(CurrencyId::from_uuid),
+        counterparty_account_id: cp_id.map(AccountId::from_uuid),
+        created_by_user_id: UserId::from_uuid(r.try_get("created_by_user_id")?),
+    })
+}
+
+/// Lists payment intents inside a tenant transaction.
+pub async fn list_payment_intents(
+    tx: &mut TenantTx<'_>,
+    limit: i64,
+) -> Result<Vec<PaymentIntentDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, gateway_id, provider, amount_rial, authority, status, ref_id, card_pan_masked,
+                payment_url, callback_url, description, document_id, person_id, fiscal_year_id,
+                currency_id, counterparty_account_id, settled_document_id, created_by_user_id,
+                created_at, verified_at
+         FROM payment_intents WHERE business_id = $1 ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(limit.clamp(1, 200))
+    .fetch_all(tx.conn())
+    .await?;
+    rows.iter()
+        .map(|r| map_intent_row(r).map(|rec| rec.dto))
+        .collect()
+}
+
+/// Fetches a full payment intent record inside a tenant transaction.
+pub async fn get_payment_intent(
+    tx: &mut TenantTx<'_>,
+    id: PaymentIntentId,
+) -> Result<Option<PaymentIntentRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, gateway_id, provider, amount_rial, authority, status, ref_id, card_pan_masked,
+                payment_url, callback_url, description, document_id, person_id, fiscal_year_id,
+                currency_id, counterparty_account_id, settled_document_id, created_by_user_id,
+                created_at, verified_at
+         FROM payment_intents WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    row.as_ref().map(map_intent_row).transpose()
+}
+
+/// Resolves `(business_id, intent_id, callback_token_sha256)` for an inbound callback/webhook.
+pub async fn lookup_payment_callback_route(
+    pool: &PgPool,
+    provider: PaymentGatewayProvider,
+    authority: &str,
+) -> Result<Option<(BusinessId, PaymentIntentId, String)>, DbError> {
+    let row = sqlx::query(
+        "SELECT business_id, intent_id, callback_token_sha256 FROM payment_callback_routes
+         WHERE provider = $1 AND authority = $2",
+    )
+    .bind(provider.as_str())
+    .bind(authority.trim())
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    Ok(Some((
+        BusinessId::from_uuid(r.try_get("business_id")?),
+        PaymentIntentId::from_uuid(r.try_get("intent_id")?),
+        r.try_get("callback_token_sha256")?,
+    )))
+}
+
+/// Marks a payment intent as verified and stores its reference ID, masked PAN, and optional receipt document.
+pub async fn mark_payment_intent_verified(
+    tx: &mut TenantTx<'_>,
+    id: PaymentIntentId,
+    ref_id: &str,
+    card_pan_masked: Option<&str>,
+    settled_document_id: Option<DocumentId>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE payment_intents SET status = 'verified', ref_id = $3, card_pan_masked = $4,
+         settled_document_id = $5, verified_at = NOW()
+         WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(id.as_uuid())
+    .bind(ref_id)
+    .bind(card_pan_masked)
+    .bind(settled_document_id.map(|d| d.as_uuid()))
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Marks a payment intent as failed or cancelled.
+pub async fn mark_payment_intent_status(
+    tx: &mut TenantTx<'_>,
+    id: PaymentIntentId,
+    status: PaymentIntentStatus,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE payment_intents SET status = $3 WHERE business_id = $1 AND id = $2")
+        .bind(tx.business_id().as_uuid())
+        .bind(id.as_uuid())
+        .bind(status.as_str())
+        .execute(tx.conn())
+        .await?;
+    Ok(())
 }

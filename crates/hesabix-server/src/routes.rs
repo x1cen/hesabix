@@ -2,6 +2,7 @@
 
 use crate::error::AppError;
 use crate::extractors::{AuthUser, RequestMeta, Tenant};
+use crate::handlers_ext;
 use crate::middleware::firewall_and_headers;
 use crate::state::AppState;
 use crate::sync_apply::apply_push_batch;
@@ -96,6 +97,19 @@ use utoipa::OpenApi;
         UpdateCheckStatusRequest,
         PnlReportDto,
         BalanceSheetReportDto,
+        hesabix_proto::accounting::InventoryValuationReportDto,
+        hesabix_proto::accounting::InventoryValuationRowDto,
+        hesabix_proto::accounting::TaxRateDto,
+        hesabix_proto::accounting::CreateTaxRateRequest,
+        hesabix_proto::accounting::TaxCalculateRequest,
+        hesabix_proto::accounting::TaxCalculateResponse,
+        hesabix_proto::accounting::PostTreasuryEntryRequest,
+        hesabix_proto::accounting::PostTreasuryEntryResponse,
+        hesabix_proto::payments::PaymentGatewayDto,
+        hesabix_proto::payments::ConfigurePaymentGatewayRequest,
+        hesabix_proto::payments::PaymentIntentDto,
+        hesabix_proto::payments::InitiatePaymentRequest,
+        hesabix_proto::payments::PaymentCallbackResultDto,
         SyncPushRequest,
         SyncPushResponse,
         SyncPullResponse,
@@ -131,49 +145,171 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
             get(list_accounts_handler).post(create_account_handler),
         )
         .route(
+            "/accounts/{id}",
+            get(handlers_ext::get_account_handler)
+                .put(handlers_ext::update_account_handler)
+                .delete(handlers_ext::delete_account_handler),
+        )
+        .route(
             "/persons",
             get(list_persons_handler).post(create_person_handler),
+        )
+        .route(
+            "/persons/{id}",
+            get(handlers_ext::get_person_handler)
+                .put(handlers_ext::update_person_handler)
+                .delete(handlers_ext::delete_person_handler),
         )
         .route(
             "/products",
             get(list_products_handler).post(create_product_handler),
         )
         .route(
+            "/products/{id}",
+            get(handlers_ext::get_product_handler)
+                .put(handlers_ext::update_product_handler)
+                .delete(handlers_ext::delete_product_handler),
+        )
+        .route(
             "/warehouses",
             get(list_warehouses_handler).post(create_warehouse_handler),
+        )
+        .route(
+            "/warehouses/{id}",
+            get(handlers_ext::get_warehouse_handler)
+                .put(handlers_ext::update_warehouse_handler)
+                .delete(handlers_ext::delete_warehouse_handler),
         )
         .route(
             "/documents",
             get(list_documents_handler).post(post_document_handler),
         )
+        .route("/documents/{id}", get(handlers_ext::get_document_handler))
+        .route(
+            "/documents/{id}/reverse",
+            post(handlers_ext::reverse_document_handler),
+        )
         .route("/invoices", post(post_invoice_handler))
+        .route(
+            "/treasury/entries",
+            post(handlers_ext::post_treasury_entry_handler),
+        )
         .route("/reports/trial-balance", get(trial_balance_handler))
+        .route(
+            "/reports/trial-balance/export",
+            get(handlers_ext::export_trial_balance_handler),
+        )
         .route(
             "/reports/account-ledger/{account_id}",
             get(account_ledger_handler),
         )
         .route("/reports/kardex", post(kardex_calc_handler))
+        .route(
+            "/reports/kardex/{product_id}",
+            get(handlers_ext::kardex_product_db_handler),
+        )
+        .route(
+            "/reports/inventory-valuation",
+            get(handlers_ext::inventory_valuation_handler),
+        )
+        .route(
+            "/reports/inventory-valuation/export",
+            get(handlers_ext::export_inventory_valuation_handler),
+        )
         .route("/reports/pnl", get(pnl_report_handler))
+        .route("/reports/pnl/export", get(handlers_ext::export_pnl_handler))
         .route("/reports/balance-sheet", get(balance_sheet_report_handler))
+        .route(
+            "/reports/balance-sheet/export",
+            get(handlers_ext::export_balance_sheet_handler),
+        )
+        .route(
+            "/reports/vat-summary/export",
+            get(handlers_ext::export_vat_summary_handler),
+        )
+        .route(
+            "/tax/rates",
+            get(handlers_ext::list_tax_rates_handler).post(handlers_ext::create_tax_rate_handler),
+        )
+        .route(
+            "/tax/rates/{id}",
+            axum::routing::delete(handlers_ext::delete_tax_rate_handler),
+        )
+        .route("/tax/calculate", post(handlers_ext::calculate_tax_handler))
+        .route("/tax/vat-report", get(handlers_ext::vat_report_handler))
         .route(
             "/categories",
             get(list_categories_handler).post(create_category_handler),
+        )
+        .route(
+            "/categories/{id}",
+            axum::routing::put(handlers_ext::update_category_handler)
+                .delete(handlers_ext::delete_category_handler),
         )
         .route(
             "/person-groups",
             get(list_person_groups_handler).post(create_person_group_handler),
         )
         .route(
+            "/person-groups/{id}",
+            axum::routing::put(handlers_ext::update_person_group_handler)
+                .delete(handlers_ext::delete_person_group_handler),
+        )
+        .route(
             "/bank-accounts",
             get(list_bank_accounts_handler).post(create_bank_account_handler),
+        )
+        .route(
+            "/bank-accounts/{id}",
+            get(handlers_ext::get_bank_account_handler)
+                .put(handlers_ext::update_bank_account_handler)
+                .delete(handlers_ext::delete_bank_account_handler),
         )
         .route(
             "/cash-registers",
             get(list_cash_registers_handler).post(create_cash_register_handler),
         )
         .route(
+            "/cash-registers/{id}",
+            get(handlers_ext::get_cash_register_handler)
+                .put(handlers_ext::update_cash_register_handler)
+                .delete(handlers_ext::delete_cash_register_handler),
+        )
+        .route(
             "/petty-cash",
             get(list_petty_cash_handler).post(create_petty_cash_handler),
+        )
+        .route(
+            "/petty-cash/{id}",
+            get(handlers_ext::get_petty_cash_handler)
+                .put(handlers_ext::update_petty_cash_handler)
+                .delete(handlers_ext::delete_petty_cash_handler),
+        )
+        .route(
+            "/payment-gateways",
+            get(handlers_ext::list_payment_gateways_handler)
+                .post(handlers_ext::create_payment_gateway_handler),
+        )
+        .route(
+            "/payment-gateways/{id}",
+            axum::routing::delete(handlers_ext::delete_payment_gateway_handler),
+        )
+        .route(
+            "/payments/initiate",
+            post(handlers_ext::initiate_payment_handler),
+        )
+        .route(
+            "/payments/intents",
+            get(handlers_ext::list_payment_intents_handler),
+        )
+        .route(
+            "/payments/intents/{id}",
+            get(handlers_ext::get_payment_intent_handler),
+        )
+        .route(
+            "/payments/callback/{provider}",
+            get(handlers_ext::payment_callback_get_handler)
+                .post(handlers_ext::payment_callback_post_handler),
         )
         .route(
             "/checks",
@@ -1160,6 +1296,41 @@ async fn post_invoice_handler(
                 tenant.meta.locale,
             )
         })?;
+    let mut resolved_lines = req.lines;
+    if let Some(tax_pct) = req.default_tax_rate_percent {
+        let mode = req
+            .default_tax_mode
+            .unwrap_or(hesabix_core::tax::TaxMode::Exclusive);
+        for line in &mut resolved_lines {
+            if line.tax.value().is_zero() {
+                let calc =
+                    hesabix_core::tax::compute_line_tax(&hesabix_core::tax::TaxCalculationInput {
+                        quantity: line.quantity,
+                        unit_price: line.unit_price,
+                        discount: line.discount,
+                        tax_rate_percent: tax_pct,
+                        mode,
+                        decimal_places: currency.decimal_places,
+                        rounding: currency.rounding_strategy,
+                    })
+                    .map_err(|e| {
+                        AppError::from_domain(e, &tenant.meta.request_id, tenant.meta.locale)
+                    })?;
+                line.tax = calc.tax_amount;
+                if mode == hesabix_core::tax::TaxMode::Inclusive {
+                    let net_unit = calc
+                        .taxable_base
+                        .value()
+                        .checked_add(calc.discount_amount.value())
+                        .and_then(|v| v.checked_div(line.quantity.value()))
+                        .unwrap_or(line.unit_price.value());
+                    line.unit_price = Money::from_decimal(net_unit)
+                        .round_dp_with(currency.decimal_places, currency.rounding_strategy);
+                }
+            }
+        }
+    }
+
     let input = InvoiceInput {
         document_id: req.document_id.unwrap_or_else(DocumentId::new_v7),
         business_id: tenant.ctx.business_id,
@@ -1175,7 +1346,7 @@ async fn post_invoice_handler(
         kind: req.kind,
         document_date: req.document_date,
         provisional_code: req.provisional_code,
-        lines: req.lines,
+        lines: resolved_lines,
         installment_interest: req.installment_interest.unwrap_or(Money::ZERO),
         commission_amount: req.commission_amount.unwrap_or(Money::ZERO),
         description: req.description,
@@ -1183,6 +1354,25 @@ async fn post_invoice_handler(
     let (doc, totals) = build_invoice_posting(&input, &req.accounts, &fy)
         .map_err(|e| AppError::from_domain(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let (code, server_seq) = repos::insert_posted_document(&mut tx, &doc, server_hlc())
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+
+    let rate = input.exchange_rate.value();
+    let taxable_base = (totals.net.value() * rate).normalize().to_string();
+    let tax_base_str = (totals.tax.value() * rate).normalize().to_string();
+    let (out_vat, in_vat) = match req.kind {
+        hesabix_core::invoice::InvoiceKind::Sales
+        | hesabix_core::invoice::InvoiceKind::SalesReturn => (tax_base_str.as_str(), "0"),
+        hesabix_core::invoice::InvoiceKind::Purchase
+        | hesabix_core::invoice::InvoiceKind::PurchaseReturn => ("0", tax_base_str.as_str()),
+        _ => ("0", "0"),
+    };
+    let extra = serde_json::json!({
+        "taxable_base": taxable_base,
+        "output_vat_base": out_vat,
+        "input_vat_base": in_vat,
+    });
+    repos::update_document_extra_info(&mut tx, doc.id, &extra)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     tx.commit()
@@ -1611,6 +1801,65 @@ async fn create_warehouse_doc_handler(
         .begin_tx(&state.db)
         .await
         .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+
+    // Enforce InventoryNegativePolicy::Block via DB-backed FIFO/LIFO/WA Kardex for outbound docs.
+    if matches!(
+        dto.doc_type,
+        hesabix_core::entities::WarehouseDocType::Issue
+            | hesabix_core::entities::WarehouseDocType::ProductionOut
+    ) {
+        let (neg_policy, method) = repos::get_inventory_policy_and_method(&mut tx)
+            .await
+            .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+        if neg_policy == InventoryNegativePolicy::Block {
+            let mut lines_by_product: std::collections::BTreeMap<
+                hesabix_core::ids::ProductId,
+                Vec<&hesabix_proto::accounting::WarehouseDocLineDto>,
+            > = std::collections::BTreeMap::new();
+            for line in &dto.lines {
+                lines_by_product
+                    .entry(line.product_id)
+                    .or_default()
+                    .push(line);
+            }
+            for (product_id, product_lines) in lines_by_product {
+                repos::lock_product_for_stock(&mut tx, product_id)
+                    .await
+                    .map_err(|e| {
+                        AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale)
+                    })?;
+                let mut moves =
+                    repos::list_product_stock_movements(&mut tx, product_id, dto.warehouse_id_from)
+                        .await
+                        .map_err(|e| {
+                            AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale)
+                        })?;
+                for line in product_lines {
+                    moves.push(StockMovement {
+                        date: dto.document_date,
+                        product_id: line.product_id,
+                        quantity_delta: hesabix_core::money::Quantity::from_decimal(
+                            -line.quantity.value(),
+                        ),
+                        unit_cost_base: line.unit_cost_base,
+                        reference: "PENDING".to_owned(),
+                    });
+                }
+                compute_kardex(
+                    product_id,
+                    method,
+                    neg_policy,
+                    2,
+                    CurrencyRounding::HalfAwayFromZero,
+                    &moves,
+                )
+                .map_err(|e| {
+                    AppError::from_domain(e, &tenant.meta.request_id, tenant.meta.locale)
+                })?;
+            }
+        }
+    }
+
     let created = repos::create_warehouse_document(&mut tx, tenant.ctx.user_id, &dto)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;

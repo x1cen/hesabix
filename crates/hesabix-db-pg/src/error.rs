@@ -44,4 +44,10 @@ impl DbError {
     pub fn is_rls_violation(err: &sqlx::Error) -> bool {
         matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("42501"))
     }
+
+    /// Maps a PostgreSQL foreign-key violation (`23503`) error.
+    #[must_use]
+    pub fn is_fk_violation(err: &sqlx::Error) -> bool {
+        matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23503"))
+    }
 }

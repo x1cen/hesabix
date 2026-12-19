@@ -173,3 +173,15 @@ define_id!(
     /// Price list identifier.
     PriceListId
 );
+define_id!(
+    /// Tax / VAT rate identifier.
+    TaxRateId
+);
+define_id!(
+    /// Payment gateway configuration identifier.
+    PaymentGatewayId
+);
+define_id!(
+    /// Payment gateway transaction intent identifier.
+    PaymentIntentId
+);

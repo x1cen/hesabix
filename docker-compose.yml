@@ -1,0 +1,88 @@
+name: hesabix-v2
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hesabix}
+      POSTGRES_USER: ${POSTGRES_OWNER_USER:-hesabix_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-change_me_owner_pw}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-change_me_app_pw}
+    volumes:
+      - hesabix_pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    # Keep PostgreSQL internal to hesabix_net by default.
+    # Uncomment only for local debugging:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_OWNER_USER:-hesabix_owner} -d ${POSTGRES_DB:-hesabix}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - hesabix_net
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${HESABIX_IMAGE:-hesabix-server:local}
+    command: ["--migrate-only"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_OWNER_USER:-hesabix_owner}:${POSTGRES_OWNER_PASSWORD:-change_me_owner_pw}@postgres:5432/${POSTGRES_DB:-hesabix}
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - hesabix_net
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${HESABIX_IMAGE:-hesabix-server:local}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://hesabix_app:${POSTGRES_APP_PASSWORD:-change_me_app_pw}@postgres:5432/${POSTGRES_DB:-hesabix}
+      BIND_ADDR: "0.0.0.0:8080"
+      ED25519_KID: ${ED25519_KID:-k1}
+      ED25519_PRIVATE_KEY_PEM: ${ED25519_PRIVATE_KEY_PEM:-}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${HESABIX_BIND_HOST:-127.0.0.1}:${HESABIX_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v2/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - hesabix_net
+
+volumes:
+  hesabix_pgdata:
+
+networks:
+  hesabix_net:
+    driver: bridge

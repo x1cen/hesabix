@@ -115,6 +115,9 @@ fun HesabixApp(
     var pinLocked by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
+    // Session-scoped sync credentials kept strictly in RAM (never saved to disk/SharedPreferences).
+    var syncServerUrl by remember { mutableStateOf("") }
+    var syncBearerToken by remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -135,23 +138,83 @@ fun HesabixApp(
         )
     }
 
-    fun refreshDashboard() {
+    fun refreshDashboard(allowAutoSync: Boolean = false) {
         scope.launch {
             val res = withContext(Dispatchers.IO) { HesabixNativeBridge.dashboardFull() }
             when (res) {
                 is BridgeResult.Ok -> {
-                    dashboard = res.data
-                    pinLocked = res.data.pinSet && res.data.pinLocked
+                    val data = res.data
+                    dashboard = data
+                    pinLocked = data.pinSet && data.pinLocked
+                    if (allowAutoSync &&
+                        isOnline &&
+                        !isSyncing &&
+                        data.pendingOps > 0L &&
+                        syncServerUrl.isNotBlank() &&
+                        syncBearerToken.isNotBlank()
+                    ) {
+                        isSyncing = true
+                        val sRes = withContext(Dispatchers.IO) {
+                            HesabixNativeBridge.triggerSync(syncServerUrl.trim(), syncBearerToken.trim())
+                        }
+                        isSyncing = false
+                        if (sRes is BridgeResult.Ok) {
+                            if (sRes.data.pushedOk > 0 || sRes.data.pulled > 0 || sRes.data.conflicted > 0) {
+                                showMessage(
+                                    t(
+                                        "همگام‌سازی خودکار: ${sRes.data.pushedOk} ارسال، ${sRes.data.pulled} دریافت، ${sRes.data.conflicted} تعارض",
+                                        "Auto-synced: ${sRes.data.pushedOk} pushed, ${sRes.data.pulled} pulled, ${sRes.data.conflicted} conflicts",
+                                    ),
+                                )
+                            }
+                            val after = withContext(Dispatchers.IO) { HesabixNativeBridge.dashboardFull() }
+                            if (after is BridgeResult.Ok) {
+                                dashboard = after.data
+                            }
+                        }
+                    }
                 }
                 is BridgeResult.Err -> showMessage(res.message)
             }
         }
     }
 
+    fun runManualOrReconnectSync(silentWhenEmpty: Boolean) {
+        if (!isOnline || isSyncing || syncServerUrl.isBlank() || syncBearerToken.isBlank()) {
+            if (!silentWhenEmpty && syncServerUrl.isBlank()) {
+                showMessage(t("اتصال برقرار شد — برای همگام‌سازی خودکار، سرور و توکن را وارد کنید.", "Back online — configure server URL & token in Sync tab."))
+            }
+            return
+        }
+        scope.launch {
+            isSyncing = true
+            val res = withContext(Dispatchers.IO) {
+                HesabixNativeBridge.triggerSync(syncServerUrl.trim(), syncBearerToken.trim())
+            }
+            isSyncing = false
+            when (res) {
+                is BridgeResult.Ok -> {
+                    val sum = res.data
+                    if (!silentWhenEmpty || sum.pushedOk > 0 || sum.pulled > 0 || sum.conflicted > 0) {
+                        showMessage(
+                            t(
+                                "همگام‌سازی انجام شد: ${sum.pushedOk} ارسال، ${sum.pulled} دریافت، ${sum.conflicted} تعارض",
+                                "Synced: ${sum.pushedOk} pushed, ${sum.pulled} pulled, ${sum.conflicted} conflicts",
+                            ),
+                        )
+                    }
+                    refreshDashboard(allowAutoSync = false)
+                }
+                is BridgeResult.Err -> {
+                    if (!silentWhenEmpty) showMessage(res.message)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(reconnectSignal) {
         if (reconnectSignal > 0 && dashboard != null) {
-            showMessage(t("اتصال برقرار شد — آماده همگام‌سازی.", "Back online — ready to sync."))
-            refreshDashboard()
+            runManualOrReconnectSync(silentWhenEmpty = false)
         }
     }
 
@@ -393,7 +456,7 @@ fun HesabixApp(
                                 isPersian = isPersian,
                                 isToman = isToman,
                                 dashboard = currentDash,
-                                onRefresh = ::refreshDashboard,
+                                onRefresh = { refreshDashboard(allowAutoSync = true) },
                                 onMessage = ::showMessage,
                             )
 
@@ -403,7 +466,7 @@ fun HesabixApp(
                                 dashboard = currentDash,
                                 initialMode = treasuryInitialMode,
                                 onModeConsumed = { treasuryInitialMode = "vaults" },
-                                onRefresh = ::refreshDashboard,
+                                onRefresh = { refreshDashboard(allowAutoSync = true) },
                                 onMessage = ::showMessage,
                             )
 
@@ -413,7 +476,7 @@ fun HesabixApp(
                                 dashboard = currentDash,
                                 initialSubTab = contactsInitialSubTab,
                                 onSubTabConsumed = { contactsInitialSubTab = -1 },
-                                onRefresh = ::refreshDashboard,
+                                onRefresh = { refreshDashboard(allowAutoSync = true) },
                                 onMessage = ::showMessage,
                             )
 
@@ -424,6 +487,12 @@ fun HesabixApp(
                                 canBiometric = canUseBiometric(),
                                 dashboard = currentDash,
                                 vaultBaseDir = vaultBaseDir,
+                                syncServerUrl = syncServerUrl,
+                                syncBearerToken = syncBearerToken,
+                                isSyncing = isSyncing,
+                                onSyncServerUrlChange = { syncServerUrl = it },
+                                onSyncBearerTokenChange = { syncBearerToken = it },
+                                onManualSync = { runManualOrReconnectSync(silentWhenEmpty = false) },
                                 initialSection = hubInitialSection,
                                 onSectionConsumed = { hubInitialSection = "hub" },
                                 onToggleTheme = {
@@ -438,9 +507,11 @@ fun HesabixApp(
                                     isToman = !isToman
                                     persistPrefs()
                                 },
-                                onRefresh = ::refreshDashboard,
+                                onRefresh = { refreshDashboard(allowAutoSync = true) },
                                 onMessage = ::showMessage,
                                 onLoggedOut = {
+                                    syncServerUrl = ""
+                                    syncBearerToken = ""
                                     dashboard = null
                                     pinLocked = false
                                     pinError = null

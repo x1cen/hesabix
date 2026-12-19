@@ -16,6 +16,7 @@ pub mod ledger;
 pub mod money;
 pub mod numbering;
 pub mod rbac;
+pub mod tax;
 pub mod text;
 
 /// Returns the crate version.

@@ -5,7 +5,10 @@
 pub mod config;
 pub mod error;
 pub mod extractors;
+pub mod handlers_ext;
 pub mod middleware;
+pub mod payments;
+pub mod report_export;
 pub mod routes;
 pub mod state;
 pub mod sync_apply;

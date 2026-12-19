@@ -10,6 +10,17 @@
 - `WAVE_3` .. `WAVE_6` — Explicitly cataloged plugin/post-core scope (`hesabix-plugin-sdk` + `plans/wave3-6/`); **nothing silently dropped or ignored**.
 - `RETIRED (ADR-015)` — Legacy v1 importer intentionally omitted per greenfield architecture decision.
 
+> **v0.1.0-beta.4 Production Hardening Update**:
+> - **Full CRUD & Reversal (`API`)**: Added `GET/PUT/DELETE` on `/accounts/{id}`, `/persons/{id}`, `/products/{id}`, `/warehouses/{id}`, `/bank-accounts/{id}`, `/cash-registers/{id}`, `/petty-cash/{id}`, `PUT/DELETE` on `/categories/{id}` & `/person-groups/{id}`, `GET /documents/{id}`, and `POST /documents/{id}/reverse` (immutable reversal journal entry).
+> - **Treasury Double-Entry (`API`)**: Added `POST /api/v2/treasury/entries` (`receipt`, `payment`, `transfer`, `expense`, `income`).
+> - **Iranian Tax/VAT Engine (`CORE + API`)**: Added `hesabix-core::tax` (`10%` Iranian VAT, `exclusive`, `inclusive`, `exempt`, `zero_rated`, period netting), PG migration `0006`, `/api/v2/tax/rates`, `POST /api/v2/tax/calculate`, `GET /api/v2/tax/vat-report`, and auto-VAT posting in `/api/v2/invoices`.
+> - **DB-Backed Inventory Valuation (`API`)**: Added `GET /api/v2/reports/kardex/{product_id}`, `GET /api/v2/reports/inventory-valuation` (FIFO / LIFO / WeightedAverage directly from PostgreSQL `warehouse_documents`), and `InventoryNegativePolicy::Block` enforcement on outbound stock docs.
+> - **Iranian Payment Gateways (`API`)**: Added **Zarinpal, Zibal, IDPay, and DigiPay** adapters (`hesabix-server::payments`, SSRF host allowlist, `build_safe_client`, constant-time callback token check, local sandbox mode), `/api/v2/payment-gateways`, `/api/v2/payments/initiate`, `/api/v2/payments/intents`, and idempotent inbound `GET/POST /api/v2/payments/callback/{provider}` with automatic receipt voucher settlement.
+> - **Report Export Generator (`API`)**: Pure-Rust zero-dependency **PDF 1.4**, **OOXML `.xlsx`**, and formula-safe **UTF-8 BOM `.csv`** exports on `/reports/{trial-balance,pnl,balance-sheet,inventory-valuation,vat-summary}/export`.
+> - **Desktop Installers**: Added Windows **`.msi`** (WiX v5) and Linux **`.AppImage`** (`appimagetool 1.9.1` SHA-256 verified) to `.github/workflows/release-prebeta.yml`.
+>
+> *Remaining Wave 3–6 items (e.g. Moadian gov e-invoicing API keys, payroll, manufacturing BOM, CRM, AI/MCP/voice, full admin console) remain honestly tracked below.*
+
 ---
 
 ## 1. Wave 1 — Core Accounting & Offline-First Foundation (`49 / 49` Routers)

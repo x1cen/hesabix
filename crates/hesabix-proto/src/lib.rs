@@ -6,6 +6,7 @@ pub mod accounting;
 pub mod auth;
 pub mod envelope;
 pub mod i18n;
+pub mod payments;
 pub mod sync;
 
 #[cfg(test)]

@@ -29,6 +29,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg = ServerConfig::from_env()?;
     let pool = create_pg_pool(&cfg.database_url, cfg.max_db_connections).await?;
+    if args.iter().any(|a| a == "--migrate-only") {
+        run_migrations(&pool).await?;
+        seed_default_currencies(&pool).await?;
+        tracing::info!("hesabix migrations and seed completed");
+        return Ok(());
+    }
     if std::env::var("RUN_MIGRATIONS_ON_START").as_deref() == Ok("true") {
         run_migrations(&pool).await?;
         seed_default_currencies(&pool).await?;

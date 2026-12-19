@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Hesabix"
+    Manufacturer="Hesabix Team"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="B6A74F9C-5D2E-4E8B-9C14-2F8A6E4D1B30"
+    Scope="perMachine"
+    InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Hesabix is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="HesabixIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="HesabixIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/x1cen/hesabix" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Hesabix" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Hesabix" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="8E51B3A4-2D90-4A4E-8F0A-7C91D520A311">
+        <File Id="HesabixExe" Source="$(var.BinaryPath)" KeyPath="yes" />
+      </Component>
+      <Component Id="AppIconFile" Guid="C4A20E19-61B4-4F8B-A19E-3E82C6B0D201">
+        <File Id="HesabixIco" Source="$(var.IconPath)" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseFile" Guid="D91A7C5E-3210-4D7E-B430-6A8F12E9C302">
+        <File Id="LicenseTxt" Source="$(var.LicensePath)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents">
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="E1B84F20-9431-4C12-9A77-1B5D4E89F403">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="Hesabix"
+          Description="Offline-first pure-Rust accounting application"
+          Target="[INSTALLFOLDER]hesabix-app.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="HesabixIcon.ico" />
+        <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Hesabix\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="F2C95E31-8542-4B23-8B88-2C6E5F90A504">
+        <Shortcut
+          Id="ApplicationDesktopShortcut"
+          Name="Hesabix"
+          Description="Offline-first pure-Rust accounting application"
+          Target="[INSTALLFOLDER]hesabix-app.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="HesabixIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Hesabix\Installer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Hesabix Desktop" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>

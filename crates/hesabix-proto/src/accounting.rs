@@ -9,12 +9,14 @@ use hesabix_core::entities::{
 use hesabix_core::ids::{
     AccountId, BankAccountId, BusinessId, CashRegisterId, CategoryId, CheckId, CurrencyId,
     DocumentId, DocumentLineId, FiscalYearId, PersonGroupId, PersonId, PettyCashId, ProductId,
-    ProjectId, WarehouseDocumentId, WarehouseId,
+    ProjectId, TaxRateId, WarehouseDocumentId, WarehouseId,
 };
 use hesabix_core::invoice::{InvoiceAccountMap, InvoiceKind, InvoiceLineInput, InvoiceTotals};
 use hesabix_core::ledger::{DocumentStatus, DocumentType};
 use hesabix_core::money::{BaseMoney, CurrencyRounding, ExchangeRate, Money, Quantity};
 use hesabix_core::numbering::ResetPeriod;
+use hesabix_core::tax::TaxMode;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -483,6 +485,13 @@ pub struct PostInvoiceRequest {
     pub commission_amount: Option<Money>,
     /// Optional header description.
     pub description: Option<String>,
+    /// Optional default VAT/tax percent applied to lines whose explicit `tax` is zero.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub default_tax_rate_percent: Option<Decimal>,
+    /// Optional default VAT/tax mode (defaults to `exclusive` when rate is given).
+    #[serde(default)]
+    pub default_tax_mode: Option<TaxMode>,
 }
 
 /// Response returned after posting a balanced invoice.
@@ -596,4 +605,312 @@ pub struct BalanceSheetReportDto {
     pub liabilities_base: BaseMoney,
     /// Total equity including current-period net profit in base currency.
     pub equity_base: BaseMoney,
+}
+
+/// Request to update an existing Chart of Accounts node.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAccountRequest {
+    /// Updated account code.
+    pub code: String,
+    /// Updated display name.
+    pub name: String,
+    /// Updated account classification.
+    pub account_type: AccountType,
+    /// Optional parent account UUIDv7.
+    pub parent_id: Option<AccountId>,
+}
+
+/// Request to update a counterparty person record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdatePersonRequest {
+    /// Optional person group ID.
+    pub person_group_id: Option<PersonGroupId>,
+    /// Unique person code within business.
+    pub code: String,
+    /// Display/alias name.
+    pub alias_name: String,
+    /// Assigned roles.
+    pub person_types: Vec<PersonType>,
+    /// Optional phone number.
+    pub phone: Option<String>,
+    /// Optional email address.
+    pub email: Option<String>,
+    /// Optional mailing address.
+    pub address: Option<String>,
+    /// Optional national ID.
+    pub national_id: Option<String>,
+}
+
+/// Request to update a product or service record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateProductRequest {
+    /// Optional category UUIDv7.
+    pub category_id: Option<CategoryId>,
+    /// Unique SKU/code within business.
+    pub code: String,
+    /// Product or service name.
+    pub name: String,
+    /// Product vs Service.
+    pub item_type: ProductItemType,
+    /// Default sale price.
+    pub sale_price: Money,
+    /// Default purchase price.
+    pub purchase_price: Money,
+    /// Optional barcode.
+    pub barcode: Option<String>,
+    /// Unit label.
+    pub unit: String,
+}
+
+/// Request to update a warehouse record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateWarehouseRequest {
+    /// Unique warehouse code.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Request to update a bank account.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBankAccountRequest {
+    /// Unique code within business.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Optional bank account number.
+    pub account_number: Option<String>,
+    /// Optional Sheba IBAN (`IR...`).
+    pub sheba_number: Option<String>,
+    /// Optional card number.
+    pub card_number: Option<String>,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Request to update a cash register.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateCashRegisterRequest {
+    /// Unique code within business.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Request to update a petty cash fund.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdatePettyCashRequest {
+    /// Unique code within business.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Request to reverse a posted accounting document via an offsetting entry.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReverseDocumentRequest {
+    /// Optional reversal accounting date (defaults to original document date).
+    pub reversal_date: Option<NaiveDate>,
+    /// Optional reversal note.
+    pub reason: Option<String>,
+}
+
+/// Treasury entry operation kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TreasuryEntryKind {
+    /// Cash/bank receipt from counterparty (`Dr Cash/Bank, Cr Counterparty`).
+    Receipt,
+    /// Cash/bank payment to counterparty (`Dr Counterparty, Cr Cash/Bank`).
+    Payment,
+    /// Internal transfer between vaults (`Dr Target Vault, Cr Source Vault`).
+    Transfer,
+    /// Operating expense outflow (`Dr Expense Account, Cr Source Vault`).
+    Expense,
+    /// Other income inflow (`Dr Target Vault, Cr Revenue Account`).
+    Income,
+}
+
+/// Request to post a balanced double-entry treasury transaction.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PostTreasuryEntryRequest {
+    /// Optional client-assigned UUIDv7 document ID.
+    pub document_id: Option<DocumentId>,
+    /// Fiscal year ID.
+    pub fiscal_year_id: FiscalYearId,
+    /// Currency ID.
+    pub currency_id: CurrencyId,
+    /// Accounting date.
+    pub entry_date: NaiveDate,
+    /// Treasury entry kind.
+    pub kind: TreasuryEntryKind,
+    /// Strictly positive monetary amount.
+    pub amount: Money,
+    /// Debit-side GL account ID (target vault, counterparty, or expense account).
+    pub debit_account_id: AccountId,
+    /// Credit-side GL account ID (source vault, counterparty, or revenue account).
+    pub credit_account_id: AccountId,
+    /// Optional counterparty person ID.
+    pub person_id: Option<PersonId>,
+    /// Optional bank account ID linked to the vault side.
+    pub bank_account_id: Option<BankAccountId>,
+    /// Optional cash register ID linked to the vault side.
+    pub cash_register_id: Option<CashRegisterId>,
+    /// Optional petty cash ID linked to the vault side.
+    pub petty_cash_id: Option<PettyCashId>,
+    /// Optional description.
+    pub description: Option<String>,
+}
+
+/// Response returned after posting a balanced treasury document.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PostTreasuryEntryResponse {
+    /// Created journal document ID.
+    pub document_id: DocumentId,
+    /// Canonical sequential server code.
+    pub code: String,
+    /// Sync changelog sequence.
+    pub server_seq: i64,
+}
+
+/// Single product row in the DB-backed inventory valuation report.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct InventoryValuationRowDto {
+    /// Product ID.
+    pub product_id: ProductId,
+    /// Product code.
+    pub product_code: String,
+    /// Product name.
+    pub product_name: String,
+    /// Unit label.
+    pub unit: String,
+    /// Ending stock quantity.
+    pub ending_qty: Quantity,
+    /// Ending stock value in base currency computed via FIFO/LIFO/WA.
+    pub ending_value_base: BaseMoney,
+    /// Remaining open valuation lots count (`0` for weighted average).
+    pub open_lot_count: usize,
+}
+
+/// Full DB-backed inventory valuation report across all stocked products.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct InventoryValuationReportDto {
+    /// Active valuation method used.
+    pub method: InventoryValuationMethod,
+    /// Per-product valuation rows.
+    pub items: Vec<InventoryValuationRowDto>,
+    /// Sum of ending quantities.
+    pub total_quantity: Quantity,
+    /// Sum of ending values in base currency.
+    pub total_value_base: BaseMoney,
+}
+
+/// Configured tax / VAT rate DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxRateDto {
+    /// Tax rate UUIDv7.
+    pub id: TaxRateId,
+    /// Unique code (e.g. `VAT10`, `EXEMPT`).
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Percentage (`0..=100`).
+    #[schema(value_type = String)]
+    #[serde(with = "rust_decimal::serde::str")]
+    pub rate_percent: Decimal,
+    /// Calculation mode.
+    pub mode: TaxMode,
+    /// True if default VAT rate for new invoices.
+    pub is_default: bool,
+    /// Active flag.
+    pub is_active: bool,
+}
+
+/// Request to create a tenant tax/VAT rate.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateTaxRateRequest {
+    /// Unique code within business.
+    pub code: String,
+    /// Display title.
+    pub name: String,
+    /// Percentage (`0..=100`).
+    #[schema(value_type = String)]
+    #[serde(with = "rust_decimal::serde::str")]
+    pub rate_percent: Decimal,
+    /// Tax calculation mode.
+    pub mode: TaxMode,
+    /// Mark as default business VAT rate.
+    pub is_default: bool,
+}
+
+/// Single line passed to `/api/v2/tax/calculate`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxCalculateLineInput {
+    /// Quantity (`> 0`).
+    pub quantity: Quantity,
+    /// Unit price (`>= 0`).
+    pub unit_price: Money,
+    /// Discount (`>= 0`).
+    pub discount: Money,
+    /// Optional line-level rate override (falls back to `default_rate_percent`).
+    #[schema(value_type = Option<String>)]
+    pub rate_percent: Option<Decimal>,
+    /// Optional line-level mode override.
+    pub mode: Option<TaxMode>,
+}
+
+/// Request body for `POST /api/v2/tax/calculate`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxCalculateRequest {
+    /// Default rate percentage (defaults to `10%` Iranian VAT).
+    #[schema(value_type = Option<String>)]
+    pub default_rate_percent: Option<Decimal>,
+    /// Default tax mode (defaults to `exclusive`).
+    pub default_mode: Option<TaxMode>,
+    /// Currency decimal places (`0` for IRR, `2` for USD/EUR).
+    pub decimal_places: Option<u32>,
+    /// Rounding policy.
+    pub rounding: Option<CurrencyRounding>,
+    /// Line items to evaluate.
+    pub lines: Vec<TaxCalculateLineInput>,
+}
+
+/// Calculated tax result for a single line.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxCalculateLineResult {
+    /// Zero-based line index.
+    pub index: usize,
+    /// Gross amount.
+    pub gross_amount: Money,
+    /// Discount applied.
+    pub discount_amount: Money,
+    /// Net taxable base.
+    pub taxable_base: Money,
+    /// Tax amount.
+    pub tax_amount: Money,
+    /// Net payable.
+    pub net_payable: Money,
+}
+
+/// Response body for `POST /api/v2/tax/calculate`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxCalculateResponse {
+    /// Per-line tax breakdown.
+    pub lines: Vec<TaxCalculateLineResult>,
+    /// Sum of gross amounts.
+    pub total_gross: Money,
+    /// Sum of discounts.
+    pub total_discount: Money,
+    /// Sum of taxable bases.
+    pub total_taxable_base: Money,
+    /// Sum of VAT/tax amounts.
+    pub total_tax: Money,
+    /// Sum of net payables.
+    pub total_net_payable: Money,
 }

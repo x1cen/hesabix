@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Artifact version label or pre-beta tag (e.g. v0.1.0-beta.2)"
+        description: "Artifact version label or pre-beta tag (e.g. v0.1.0-beta.4)"
         required: false
-        default: "v0.1.0-beta.2"
+        default: "v0.1.0-beta.4"
         type: string
       publish_prerelease:
         description: "Push GHCR image and publish GitHub Pre-Release with SBOM & provenance"
@@ -39,7 +39,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout repository
@@ -87,7 +87,7 @@ jobs:
       packages: write
     env:
       IMAGE_OWNER: ${{ github.repository_owner }}
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,7 +127,7 @@ jobs:
     name: Linux Desktop (.deb & .tar.gz)
     runs-on: ubuntu-22.04
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - name: Checkout repository
@@ -155,7 +155,7 @@ jobs:
       - name: Build Linux desktop app
         run: cargo build --release --locked -p hesabix-app --features desktop-ui
 
-      - name: Package .tar.gz and .deb
+      - name: Package .tar.gz, .deb, and .AppImage
         run: |
           SAFE_VER="$(printf '%s' "$VERSION" | tr '/ ' '__')"
           mkdir -p dist/tarball
@@ -192,6 +192,35 @@ jobs:
           EOF
           dpkg-deb --build "$PKG" "dist/hesabix_${DEB_VER}_amd64.deb"
 
+          APPDIR="dist/AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+            "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+            "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+          cp target/release/hesabix-app "$APPDIR/usr/bin/hesabix-app"
+          chmod 0755 "$APPDIR/usr/bin/hesabix-app"
+          cp packaging/linux/AppRun "$APPDIR/AppRun"
+          chmod 0755 "$APPDIR/AppRun"
+          cp packaging/linux/hesabix.desktop "$APPDIR/hesabix.desktop"
+          cp packaging/linux/hesabix.desktop "$APPDIR/usr/share/applications/hesabix.desktop"
+          cp packaging/linux/hesabix-256.png "$APPDIR/hesabix.png"
+          cp packaging/linux/hesabix-256.png "$APPDIR/.DirIcon"
+          cp packaging/linux/hesabix-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/hesabix.png"
+          cp packaging/icons/hesabix.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/hesabix.svg"
+          cp LICENSE "$APPDIR/LICENSE"
+
+          TOOL_BIN="dist/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$TOOL_BIN" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $TOOL_BIN" | sha256sum -c -
+          chmod 0755 "$TOOL_BIN"
+          APPIMAGE_OUT="dist/hesabix-desktop-${SAFE_VER}-x86_64.AppImage"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL_BIN" --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+          rm -f "$TOOL_BIN"
+          test -s "$APPIMAGE_OUT"
+          chmod 0755 "$APPIMAGE_OUT"
+          ls -lh dist/*.tar.gz dist/*.deb dist/*.AppImage
+
       - name: Upload Linux desktop artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -199,12 +228,13 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.deb
+            dist/*.AppImage
 
   desktop-windows:
     name: Windows Desktop (MSVC)
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,7 +274,7 @@ jobs:
           $env:Path = "C:\Strawberry\perl\bin;C:\Program Files\NASM;$env:Path"
           cargo build --release --locked -p hesabix-app --features desktop-ui --target x86_64-pc-windows-msvc
 
-      - name: Package Windows ZIP archive
+      - name: Package Windows ZIP archive and MSI installer
         shell: pwsh
         run: |
           $SafeVer = $env:VERSION -replace '[/ ]', '_'
@@ -254,11 +284,37 @@ jobs:
           Copy-Item LICENSE dist/win/
           Compress-Archive -Path dist/win/* -DestinationPath "dist/hesabix-desktop-$SafeVer-x86_64-windows.zip" -Force
 
+          $toolsDir = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:Path = "$toolsDir;$env:Path"
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 5.0.2
+          }
+          $cleanVer = $env:VERSION.TrimStart('v')
+          if ($cleanVer -match '^(\d+)\.(\d+)\.(\d+)(?:[^0-9]+(\d+))?') {
+            $buildNum = if ($Matches[4]) { $Matches[4] } else { "0" }
+            $MsiVer = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$buildNum"
+          } else {
+            $MsiVer = "0.1.0.0"
+          }
+          $MsiPath = "dist/hesabix-desktop-$SafeVer-x86_64-windows.msi"
+          wix build packaging/windows/hesabix.wxs -arch x64 `
+            -d "ProductVersion=$MsiVer" `
+            -d "BinaryPath=target/x86_64-pc-windows-msvc/release/hesabix-app.exe" `
+            -d "IconPath=packaging/windows/hesabix.ico" `
+            -d "LicensePath=LICENSE" `
+            -o "$MsiPath"
+          if (-not (Test-Path "$MsiPath") -or (Get-Item "$MsiPath").Length -eq 0) {
+            throw "MSI build did not produce a non-empty installer: $MsiPath"
+          }
+          Get-ChildItem dist/*.zip, dist/*.msi
+
       - name: Upload Windows desktop artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows-x86_64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.msi
 
   desktop-macos:
     name: macOS Desktop (${{ matrix.arch }})
@@ -276,7 +332,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -337,7 +393,7 @@ jobs:
     name: Android App APKs (Kotlin Compose + Rust JNI Multi-ABI)
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
       ANDROID_NDK_VERSION: "27.2.12479018"
       GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.parallel=true -Dorg.gradle.caching=true -Dorg.gradle.workers.max=4"
     steps:
@@ -557,7 +613,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      VERSION: ${{ inputs.version || 'v0.1.0-beta.2' }}
+      VERSION: ${{ inputs.version || 'v0.1.0-beta.4' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -595,7 +651,7 @@ jobs:
       - name: Publish GitHub Pre-Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ inputs.version || 'v0.1.0-beta.2' }}
+          tag_name: ${{ inputs.version || 'v0.1.0-beta.4' }}
           target_commitish: ${{ github.sha }}
           prerelease: true
           generate_release_notes: true

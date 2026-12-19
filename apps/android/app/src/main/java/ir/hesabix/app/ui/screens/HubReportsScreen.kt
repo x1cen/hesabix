@@ -91,6 +91,12 @@ fun HubReportsScreen(
     canBiometric: Boolean,
     dashboard: FullDashboard,
     vaultBaseDir: String,
+    syncServerUrl: String,
+    syncBearerToken: String,
+    isSyncing: Boolean,
+    onSyncServerUrlChange: (String) -> Unit,
+    onSyncBearerTokenChange: (String) -> Unit,
+    onManualSync: () -> Unit,
     initialSection: String = "hub",
     onSectionConsumed: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -242,7 +248,18 @@ fun HubReportsScreen(
         when (section) {
             "reports" -> ReportsSubScreen(isPersian, isToman, onMessage)
             "journal" -> JournalSubScreen(isPersian, isToman, dashboard, onRefresh, onMessage)
-            "sync" -> SyncSubScreen(isPersian, dashboard, onRefresh, onMessage)
+            "sync" -> SyncSubScreen(
+                isPersian = isPersian,
+                dashboard = dashboard,
+                serverUrl = syncServerUrl,
+                bearerToken = syncBearerToken,
+                syncing = isSyncing,
+                onServerUrlChange = onSyncServerUrlChange,
+                onBearerTokenChange = onSyncBearerTokenChange,
+                onSyncNow = onManualSync,
+                onRefresh = onRefresh,
+                onMessage = onMessage,
+            )
             "settings" -> SettingsSubScreen(
                 isPersian = isPersian,
                 isToman = isToman,
@@ -650,6 +667,12 @@ private fun JournalSubScreen(
 private fun SyncSubScreen(
     isPersian: Boolean,
     dashboard: FullDashboard,
+    serverUrl: String,
+    bearerToken: String,
+    syncing: Boolean,
+    onServerUrlChange: (String) -> Unit,
+    onBearerTokenChange: (String) -> Unit,
+    onSyncNow: () -> Unit,
     onRefresh: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
@@ -657,9 +680,6 @@ private fun SyncSubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun t(fa: String, en: String): String = if (isPersian) fa else en
-    var serverUrl by remember { mutableStateOf("") }
-    var bearerToken by remember { mutableStateOf("") }
-    var syncing by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -675,30 +695,17 @@ private fun SyncSubScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(t("اتصال به سرور حسابیکس", "Connect to Hesabix Server"), style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text(t("آدرس سرور (https://...)", "Server URL (https://...)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = bearerToken, onValueChange = { bearerToken = it }, label = { Text(t("توکن دسترسی (در حافظه)", "Bearer Token (in-memory only)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = serverUrl, onValueChange = onServerUrlChange, label = { Text(t("آدرس سرور (https://...)", "Server URL (https://...)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bearerToken, onValueChange = onBearerTokenChange, label = { Text(t("توکن دسترسی (در حافظه)", "Bearer Token (in-memory only)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(
-                        onClick = {
-                            syncing = true
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) { HesabixNativeBridge.triggerSync(serverUrl.trim(), bearerToken.trim()) }
-                                syncing = false
-                                when (res) {
-                                    is BridgeResult.Ok -> {
-                                        onMessage(t("همگام‌سازی انجام شد: ${res.data.pushedOk} ارسال، ${res.data.pulled} دریافت، ${res.data.conflicted} تعارض", "Synced: ${res.data.pushedOk} pushed, ${res.data.pulled} pulled, ${res.data.conflicted} conflicts"))
-                                        onRefresh()
-                                    }
-                                    is BridgeResult.Err -> onMessage(res.message)
-                                }
-                            }
-                        },
+                        onClick = onSyncNow,
                         enabled = !syncing && serverUrl.isNotBlank() && bearerToken.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (syncing) t("در حال همگام‌سازی…", "Syncing…") else t("همگام‌سازی الان", "Sync Now"))
                     }
                     Text(
-                        t("توکن فقط در حافظه نگهداری می‌شود و هیچ‌گاه در دیسک ذخیره نمی‌شود.", "Bearer token stays strictly in memory and is never persisted."),
+                        t("پس از وارد کردن آدرس سرور و توکن، همگام‌سازی در طول نشست به‌صورت خودکار پس از ثبت سند و هنگام اتصال مجدد اینترنت انجام می‌شود. توکن فقط در حافظه RAM می‌ماند.", "Once entered, auto-sync runs on reconnect and after local writes for this session. Token stays strictly in RAM."),
                         style = MaterialTheme.typography.labelSmall,
                         color = sem.textMuted,
                     )

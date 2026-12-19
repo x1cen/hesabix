@@ -2,7 +2,7 @@
 
 Hesabix v2 is a greenfield, **offline-first accounting platform** rewritten from scratch (inspired by [`hesabix/arc`](https://source.hesabix.ir/hesabix/arc)), targeting **Linux Server**, **Android**, **macOS**, **Windows**, and **Linux Desktop**.
 
-> **Status**: Pre-Beta (`v0.1.0-beta.3`) workspace implemented and tested against live PostgreSQL 16 (`NOBYPASSRLS`) and bundled AES-256 **SQLCipher**. Desktop (macOS, Linux & Windows) runs natively on **GPUI 0.3 (`gpui-kit 1.0`)**, Android features a completely redesigned **Neo-Fintech Kotlin + Jetpack Compose Material 3** UI over a panic-safe Rust JNI bridge with full local core accounting, and all GitHub Actions workflows run **manually only** (`workflow_dispatch`). Legacy migration and `bcrypt` compatibility are intentionally omitted per `ADR-015`.
+> **Status**: Pre-Beta (`v0.1.0-beta.4`) workspace implemented and tested against live PostgreSQL 16 (`NOBYPASSRLS`) and bundled AES-256 **SQLCipher**. Includes full Wave 1 core accounting CRUD + reversal, treasury double-entry posting, Iranian Tax/VAT engine (`10%` exclusive/inclusive/exempt/zero-rated + seasonal VAT summary), DB-backed FIFO/LIFO/WeightedAverage inventory valuation & negative-stock guard, Iranian payment gateway adapters (**Zarinpal, Zibal, IDPay, DigiPay**) with constant-time callback/webhook verification and idempotent receipt settlement, pure-Rust **PDF / OOXML `.xlsx` / UTF-8 BOM CSV** report export generator, **GPUI 0.3** desktop (`.msi`, `.AppImage`, `.deb`, `.dmg`), and **Neo-Fintech Kotlin + Jetpack Compose** Android over panic-safe Rust JNI. All GitHub Actions workflows run **manually only** (`workflow_dispatch`). Legacy migration and `bcrypt` compatibility are intentionally omitted per `ADR-015`.
 
 ## Key Architecture Highlights
 
@@ -77,6 +77,19 @@ CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16
 cargo run -p hesabix-server -- --dump-openapi
 ```
 
+## Docker Compose Quick Start
+
+Runs PostgreSQL 16 with **dual-role `FORCE RLS` isolation** (`hesabix_owner` in the one-shot `migrate` container via `--migrate-only`, and `NOBYPASSRLS` `hesabix_app` in the hardened read-only `server` container):
+
+```bash
+cp .env.example .env
+# Edit .env and set strong POSTGRES_* passwords and ED25519_PRIVATE_KEY_PEM
+docker compose up -d --build
+curl http://127.0.0.1:8080/api/v2/health
+```
+
+Files: [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [deploy/postgres/01-init-roles.sh](deploy/postgres/01-init-roles.sh).
+
 ## Manual CI & Release Builds
 
 Automatic builds on push, pull requests, tags, and schedules are **disabled** to avoid unwanted CI runs. Run any workflow manually from the repository **Actions** tab (or via the GitHub API `workflow_dispatch`):
@@ -85,7 +98,7 @@ Automatic builds on push, pull requests, tags, and schedules are **disabled** to
 | :--- | :--- | :--- |
 | **CI** | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Format, Clippy (incl. GPUI desktop), live PostgreSQL 16 tests, and `cargo-deny` |
 | **Security Audit** | [.github/workflows/security-audit.yml](.github/workflows/security-audit.yml) | `cargo-audit` and `cargo-deny` advisory & policy check |
-| **Pre-Beta Release** | [.github/workflows/release-prebeta.yml](.github/workflows/release-prebeta.yml) | Builds Linux/ARM64 server, GHCR image, GPUI macOS (`arm64` & `x86_64` `.dmg`/`.tar.gz`), Linux/Windows desktop, and multi-ABI Kotlin Jetpack Compose Android APKs (optional `publish_prerelease` input publishes GHCR image + GitHub Pre-Release with CycloneDX SBOM & build provenance) |
+| **Pre-Beta Release** | [.github/workflows/release-prebeta.yml](.github/workflows/release-prebeta.yml) | Builds Linux/ARM64 server, GHCR image, GPUI macOS (`arm64` & `x86_64` `.dmg`/`.tar.gz`), Linux (`.AppImage`/`.deb`/`.tar.gz`), Windows (`.msi`/`.zip`), and multi-ABI Kotlin Jetpack Compose Android APKs (optional `publish_prerelease` input publishes GHCR image + GitHub Pre-Release with CycloneDX SBOM & build provenance) |
 
 ## Documentation Index
 
