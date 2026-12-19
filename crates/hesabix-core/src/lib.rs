@@ -5,16 +5,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod barcode;
+pub mod bom;
 pub mod calendar;
+pub mod depreciation;
 pub mod entities;
 pub mod error;
+pub mod fx;
 pub mod hlc;
 pub mod ids;
 pub mod inventory;
 pub mod invoice;
 pub mod ledger;
+pub mod moadian;
 pub mod money;
 pub mod numbering;
+pub mod payroll;
 pub mod rbac;
 pub mod tax;
 pub mod text;

@@ -9,6 +9,7 @@ license.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 harfrust.workspace = true
 hesabix-auth.workspace = true

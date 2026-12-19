@@ -2,11 +2,18 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod backup_worker;
 pub mod branding;
 pub mod config;
 pub mod error;
 pub mod extractors;
 pub mod handlers_ext;
+pub(crate) mod handlers_plugins;
+pub(crate) mod handlers_wave1;
+pub(crate) mod handlers_wave3;
+pub(crate) mod handlers_wave4;
+pub(crate) mod handlers_wave5;
+pub(crate) mod handlers_wave6;
 pub mod middleware;
 pub mod payments;
 pub(crate) mod pdf_engine;

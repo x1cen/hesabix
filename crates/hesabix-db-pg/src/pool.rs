@@ -17,7 +17,7 @@ pub async fn create_pg_pool(database_url: &str, max_connections: u32) -> Result<
     Ok(pool)
 }
 
-const MIGRATIONS: [(&str, &str); 9] = [
+const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0001_identity_and_tenants",
         include_str!("../migrations/0001_identity_and_tenants.sql"),
@@ -53,6 +53,30 @@ const MIGRATIONS: [(&str, &str); 9] = [
     (
         "0009_irandargah_gateway",
         include_str!("../migrations/0009_irandargah_gateway.sql"),
+    ),
+    (
+        "0010_wave1_complete",
+        include_str!("../migrations/0010_wave1_complete.sql"),
+    ),
+    (
+        "0011_plugin_runtime",
+        include_str!("../migrations/0011_plugin_runtime.sql"),
+    ),
+    (
+        "0012_wave3_tax_fx_bom",
+        include_str!("../migrations/0012_wave3_tax_fx_bom.sql"),
+    ),
+    (
+        "0013_wave4_erp_crm_oa",
+        include_str!("../migrations/0013_wave4_erp_crm_oa.sql"),
+    ),
+    (
+        "0014_wave5_integrations_workflows",
+        include_str!("../migrations/0014_wave5_integrations_workflows.sql"),
+    ),
+    (
+        "0015_wave6_support_ai_admin",
+        include_str!("../migrations/0015_wave6_support_ai_admin.sql"),
     ),
 ];
 

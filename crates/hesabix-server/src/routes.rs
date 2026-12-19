@@ -353,7 +353,13 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
             post(resolve_conflict_handler),
         )
         .route("/sync/events", get(sync_events_sse))
-        .route("/plugins", get(list_plugins_handler));
+        .route("/plugins", get(list_plugins_handler))
+        .merge(crate::handlers_wave1::router())
+        .merge(crate::handlers_plugins::router())
+        .merge(crate::handlers_wave3::router())
+        .merge(crate::handlers_wave4::router())
+        .merge(crate::handlers_wave5::router())
+        .merge(crate::handlers_wave6::router());
 
     Router::new()
         .route("/", get(branding::web_portal_html_handler))
@@ -1038,9 +1044,39 @@ async fn post_document_handler(
         })?;
     validate_balanced_document(&doc, &fy, true)
         .map_err(|e| AppError::from_domain(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    crate::handlers_plugins::dispatch_tenant_event(
+        &state,
+        &mut tx,
+        hesabix_plugin_sdk::PluginEvent {
+            event_name: "before_document_post".to_owned(),
+            business_id: tenant.ctx.business_id.as_uuid(),
+            entity_id: Some(doc.id.as_uuid()),
+            classification: hesabix_plugin_sdk::ClassificationLevel::Internal,
+            sink: hesabix_plugin_sdk::DataSink::UiList,
+            payload: serde_json::json!({ "doc_type": format!("{:?}", doc.document_type) }),
+        },
+        &tenant.meta.request_id,
+        tenant.meta.locale,
+    )
+    .await?;
     let (canonical_code, server_seq) = repos::insert_posted_document(&mut tx, &doc, server_hlc())
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    crate::handlers_plugins::dispatch_tenant_event(
+        &state,
+        &mut tx,
+        hesabix_plugin_sdk::PluginEvent {
+            event_name: "after_document_post".to_owned(),
+            business_id: tenant.ctx.business_id.as_uuid(),
+            entity_id: Some(doc.id.as_uuid()),
+            classification: hesabix_plugin_sdk::ClassificationLevel::Internal,
+            sink: hesabix_plugin_sdk::DataSink::UiList,
+            payload: serde_json::json!({ "code": canonical_code, "server_seq": server_seq }),
+        },
+        &tenant.meta.request_id,
+        tenant.meta.locale,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -1660,6 +1696,21 @@ async fn post_invoice_handler(
     };
     let (doc, totals) = build_invoice_posting(&input, &req.accounts, &fy)
         .map_err(|e| AppError::from_domain(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    crate::handlers_plugins::dispatch_tenant_event(
+        &state,
+        &mut tx,
+        hesabix_plugin_sdk::PluginEvent {
+            event_name: "before_invoice_post".to_owned(),
+            business_id: tenant.ctx.business_id.as_uuid(),
+            entity_id: Some(doc.id.as_uuid()),
+            classification: hesabix_plugin_sdk::ClassificationLevel::Internal,
+            sink: hesabix_plugin_sdk::DataSink::UiList,
+            payload: serde_json::json!({ "kind": format!("{:?}", req.kind), "payable": totals.total_payable.to_string() }),
+        },
+        &tenant.meta.request_id,
+        tenant.meta.locale,
+    )
+    .await?;
     let (code, server_seq) = repos::insert_posted_document(&mut tx, &doc, server_hlc())
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -1682,6 +1733,21 @@ async fn post_invoice_handler(
     repos::update_document_extra_info(&mut tx, doc.id, &extra)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    crate::handlers_plugins::dispatch_tenant_event(
+        &state,
+        &mut tx,
+        hesabix_plugin_sdk::PluginEvent {
+            event_name: "after_invoice_post".to_owned(),
+            business_id: tenant.ctx.business_id.as_uuid(),
+            entity_id: Some(doc.id.as_uuid()),
+            classification: hesabix_plugin_sdk::ClassificationLevel::Internal,
+            sink: hesabix_plugin_sdk::DataSink::UiList,
+            payload: serde_json::json!({ "code": code, "server_seq": server_seq }),
+        },
+        &tenant.meta.request_id,
+        tenant.meta.locale,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;

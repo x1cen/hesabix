@@ -19,6 +19,8 @@ pub mod numbering;
 pub mod pool;
 pub mod query_builder;
 pub mod repos;
+pub mod repos_plugins;
+pub mod repos_wave1;
 pub mod sync_changelog;
 pub mod tenant_tx;
 

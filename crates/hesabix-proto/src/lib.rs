@@ -6,9 +6,12 @@ pub mod accounting;
 pub mod auth;
 pub mod branding;
 pub mod envelope;
+pub mod extended;
 pub mod i18n;
 pub mod payments;
 pub mod sync;
+pub mod wave3;
+pub mod wave4;
 
 #[cfg(test)]
 mod tests {

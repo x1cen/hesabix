@@ -188,3 +188,37 @@ impl FromRequestParts<AppState> for Tenant {
         })
     }
 }
+
+/// Verified global superadmin caller (`users.is_superadmin = TRUE`, `0015`).
+#[derive(Debug, Clone)]
+pub struct AdminUser {
+    /// Authenticated caller details.
+    pub auth: AuthUser,
+}
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        let is_super: Option<bool> =
+            hesabix_db_pg::sqlx::query_scalar("SELECT is_superadmin FROM users WHERE id = $1")
+                .bind(auth.principal.user_id.as_uuid())
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| {
+                    AppError::from_db(e.into(), &auth.meta.request_id, auth.meta.locale)
+                })?;
+        if is_super != Some(true) {
+            return Err(AppError::from_auth(
+                AuthError::Forbidden("superadmin privilege required".to_owned()),
+                &auth.meta.request_id,
+                auth.meta.locale,
+            ));
+        }
+        Ok(Self { auth })
+    }
+}

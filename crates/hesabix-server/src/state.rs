@@ -3,7 +3,7 @@
 use hesabix_auth::JwtKeyRing;
 use hesabix_auth::firewall::FirewallState;
 use hesabix_db_pg::sqlx::PgPool;
-use hesabix_plugin_sdk::PluginManifest;
+use hesabix_plugin_sdk::{PluginManifest, PluginRegistry, builtin_wave_manifests};
 use hesabix_proto::branding::DEFAULT_BRAND_NAME;
 use hesabix_proto::sync::SyncWakeHint;
 use std::sync::Arc;
@@ -43,6 +43,8 @@ pub struct AppState {
     pub wake_tx: broadcast::Sender<SyncWakeHint>,
     /// Compiled plugin manifests registered in this server binary.
     pub plugins: Arc<Vec<PluginManifest>>,
+    /// Runtime ADR-014 plugin hook & sync-codec registry.
+    pub plugin_registry: Arc<PluginRegistry>,
     /// Fallback instance branding sourced from environment variables.
     pub default_branding: Arc<DefaultBranding>,
 }
@@ -52,12 +54,14 @@ impl AppState {
     #[must_use]
     pub fn new(db: PgPool, jwt: Arc<JwtKeyRing>, firewall: Arc<FirewallState>) -> Self {
         let (wake_tx, _rx) = broadcast::channel(256);
+        let manifests = builtin_wave_manifests();
         Self {
             db,
             jwt,
             firewall,
             wake_tx,
-            plugins: Arc::new(Vec::new()),
+            plugins: Arc::new(manifests),
+            plugin_registry: Arc::new(PluginRegistry::with_builtin_waves()),
             default_branding: Arc::new(DefaultBranding::default()),
         }
     }
