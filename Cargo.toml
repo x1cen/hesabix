@@ -11,6 +11,7 @@ members = [
     "crates/hesabix-app",
     "crates/hesabix-android-ffi",
     "crates/hesabix-plugin-sdk",
+    "crates/hesabix-migrate",
 ]
 
 [workspace.package]
