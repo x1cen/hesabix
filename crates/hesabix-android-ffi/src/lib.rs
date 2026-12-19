@@ -1199,6 +1199,117 @@ pub mod bridge {
                         .map_err(|e| e.to_string())?;
                 Ok(json!({ "filename": filename, "csv": csv }))
             }),
+            "list_projects" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_projects(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_project" => with_state(|st| {
+                hesabix_local_db::parity_offline::create_project(
+                    &st.vault,
+                    p["code"].as_str().unwrap_or("PRJ"),
+                    p["name"].as_str().unwrap_or("Project"),
+                    p["budget"].as_str().unwrap_or("0"),
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_frequent_descriptions" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_frequent_descriptions(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_frequent_description" => with_state(|st| {
+                hesabix_local_db::parity_offline::create_frequent_description(
+                    &st.vault,
+                    p["scope"].as_str().unwrap_or("journal"),
+                    p["text_body"].as_str().unwrap_or(""),
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "save_table_preset" => with_state(|st| {
+                let preset = p.get("preset_json").cloned().unwrap_or_else(|| json!({}));
+                hesabix_local_db::parity_offline::save_table_preset(
+                    &st.vault,
+                    p["table_key"].as_str().unwrap_or("default"),
+                    &preset,
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_table_presets" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_table_presets(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "list_price_lists" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_price_lists(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_price_list" => with_state(|st| {
+                let items = p.get("items_json").cloned().unwrap_or_else(|| json!([]));
+                hesabix_local_db::parity_offline::create_price_list(
+                    &st.vault,
+                    p["name"].as_str().unwrap_or("Price List"),
+                    p["currency_code"].as_str().unwrap_or("IRR"),
+                    &items,
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_boms" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_boms(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_bom" => with_state(|st| {
+                let comps = p
+                    .get("components_json")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                hesabix_local_db::parity_offline::create_bom(
+                    &st.vault,
+                    p["product_id"].as_str(),
+                    p["name"].as_str().unwrap_or("BOM"),
+                    p["overhead_cost"].as_str().unwrap_or("0"),
+                    &comps,
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_crm_leads" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_crm_leads(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_crm_lead" => with_state(|st| {
+                hesabix_local_db::parity_offline::create_crm_lead(
+                    &st.vault,
+                    p["full_name"].as_str().unwrap_or("Lead"),
+                    p["phone"].as_str(),
+                    p["stage"].as_str().unwrap_or("new"),
+                    p["estimated_value"].as_str().unwrap_or("0"),
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_distribution_visits" => with_state(|st| {
+                hesabix_local_db::parity_offline::list_distribution_visits(&st.vault)
+                    .map(Value::Array)
+                    .map_err(|e| e.to_string())
+            }),
+            "create_distribution_visit" => with_state(|st| {
+                hesabix_local_db::parity_offline::create_distribution_visit(
+                    &st.vault,
+                    p["route_name"].as_str(),
+                    p["person_name"].as_str().unwrap_or("Customer"),
+                    p["visit_date"].as_str().unwrap_or("2026-12-19"),
+                    p["outcome"].as_str().unwrap_or("visited"),
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "list_offline_modules" => with_state(|st| {
+                let items =
+                    hesabix_local_db::parity_offline::list_offline_modules_summary(&st.vault)
+                        .map_err(|e| e.to_string())?;
+                serde_json::to_value(items).map_err(|e| e.to_string())
+            }),
             _ => err_json(format!("unknown native command: {command}")),
         }
     }
@@ -1543,6 +1654,72 @@ pub mod bridge {
             assert_eq!(parse(&handle_invoke("server_logout", "{}"))["ok"], true);
             let after_logout = parse(&handle_invoke("dashboard_full", "{}"));
             assert_eq!(after_logout["data"]["server_logged_in"], false);
+
+            // Offline Wave 1-6 parity commands round-trip cleanly via handle_invoke.
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_project",
+                    &json!({ "code": "PRJ-9", "name": "پروژه آزمون", "budget": "9000000" })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke("list_projects", "{}"))["data"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(1)
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_frequent_description",
+                    &json!({ "scope": "journal", "text_body": "شرح پرتکرار" }).to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "save_table_preset",
+                    &json!({ "table_key": "persons", "preset_json": { "sort": "code" } })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_price_list",
+                    &json!({ "name": "عمده", "currency_code": "IRR", "items_json": [] })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_bom",
+                    &json!({ "name": "فرمول تولید", "overhead_cost": "1000", "components_json": [] })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_crm_lead",
+                    &json!({ "full_name": "سرنخ آزمایشی", "phone": "09121111111", "stage": "new", "estimated_value": "500000" })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke(
+                    "create_distribution_visit",
+                    &json!({ "route_name": "شمال", "person_name": "فروشگاه", "visit_date": "2026-12-19", "outcome": "visited" })
+                        .to_string(),
+                ))["ok"],
+                true
+            );
+            let mods = parse(&handle_invoke("list_offline_modules", "{}"));
+            assert_eq!(mods["ok"], true);
+            assert_eq!(mods["data"].as_array().map(Vec::len), Some(9));
 
             assert_eq!(parse(&handle_wipe_vault())["ok"], true);
             let _ = std::fs::remove_dir_all(&tmp);

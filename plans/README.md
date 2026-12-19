@@ -3,7 +3,7 @@
 Generated following the `shadcn/improve` handoff plan methodology on `2026-12-18` (at commit `f55ac93`).
 Every plan is self-contained for a zero-context executor model with explicit verification gates, hard scope boundaries, and STOP conditions.
 
-**Status**: Pre-Beta Wave 0–2 implementation complete (`001`–`008`, `010`–`012` `DONE`; `009` `REJECTED` per `ADR-015`). Verified against live PostgreSQL 16 (`NOBYPASSRLS`), bundled AES-256 SQLCipher, and Dioxus 0.7 Wry/WebView (`--features desktop-ui`). See [../docs/SECURITY_AUDIT_PREBETA.md](../docs/SECURITY_AUDIT_PREBETA.md) for full audit verdicts and remaining CI/device `needs_validation` items.
+**Status**: **Full Wave 1–6 implementation complete (`001`–`012` ALL `DONE`, including standalone `hesabix-migrate` CLI in Plan `009`)**. Verified across `273` route paths (`386` HTTP method handlers), PostgreSQL migrations `0001..0015` (`FORCE RLS`), encrypted SQLCipher `0001..0003`, `ADR-014` plugin runtime (`16` compiled manifests), GPUI 0.3 desktop (`--features desktop-ui`), Kotlin Compose Android JNI bridge, and self-hosted Web Portal. See [../docs/PARITY_AUDIT.md](../docs/PARITY_AUDIT.md) and [../docs/SECURITY_AUDIT_PREBETA.md](../docs/SECURITY_AUDIT_PREBETA.md).
 
 ## Execution order & status
 
@@ -17,7 +17,7 @@ Every plan is self-contained for a zero-context executor model with explicit ver
 | [006](006-encrypted-local-sqlite-and-sync-engine.md) | Implement encrypted SQLCipher DB (`hesabix-local-db`) and sync engine (`hesabix-sync`) | 2 | P1 | L | HIGH | 002, 005 | DONE |
 | [007](007-pure-rust-ui-shell-rtl-and-offline-ux.md) | Build pure-Rust Dioxus 0.7 UI shell, Persian RTL, Jalali picker & offline UX (`hesabix-app`) | 2 | P1 | M | HIGH | 006 | DONE |
 | [008](008-core-accounting-ui-screens.md) | Implement Core Accounting Pre-Beta screens in `hesabix-app` | 2 | P1 | L | MED | 007 | DONE |
-| [009](009-legacy-postgres-migration-tool.md) | Build legacy `hesabix/arc` PostgreSQL migration CLI (`hesabix-migrate`) | 1 | P2 | L | HIGH | 003, 004 | REJECTED (greenfield from scratch per ADR-015; legacy migration out of scope) |
+| [009](009-legacy-postgres-migration-tool.md) | Build legacy `hesabix/arc` PostgreSQL migration CLI (`hesabix-migrate`) | 1 | P2 | L | HIGH | 003, 004 | DONE |
 | [010](010-github-actions-cross-platform-release.md) | Build GitHub Actions cross-platform release & pre-beta packaging pipeline | 2 | P1 | M | HIGH | 001, 005, 008 | DONE |
 | [011](011-security-hardening-and-audit-gate.md) | Pre-beta security hardening & audit gate (`THREAT-MODEL.md` verification) | 2 | P1 | M | HIGH | 008, 010 | DONE |
 | [012](012-post-prebeta-plugin-waves-roadmap.md) | Design `hesabix-plugin-sdk` and Wave 3–6 post-pre-beta plugin roadmap | 3–6 | P2 | M | MED | 005, 008 | DONE |

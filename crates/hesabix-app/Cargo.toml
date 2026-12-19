@@ -12,6 +12,7 @@ chrono.workspace = true
 gpui-kit = { workspace = true, optional = true }
 hesabix-core.workspace = true
 hesabix-local-db.workspace = true
+hesabix-plugin-sdk.workspace = true
 hesabix-proto.workspace = true
 hesabix-sync.workspace = true
 hex.workspace = true

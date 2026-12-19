@@ -2426,26 +2426,29 @@ async fn public_catalog_handler(
     meta: RequestMeta,
     Path(business_slug): Path<String>,
 ) -> Result<Json<ApiSuccess<Value>>, AppError> {
-    let biz = sqlx::query("SELECT id, name, slug FROM businesses WHERE slug = $1")
-        .bind(business_slug.trim())
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| AppError::from_db(e.into(), &meta.request_id, meta.locale))?
-        .ok_or_else(|| {
-            AppError::new(
-                StatusCode::NOT_FOUND,
-                "NOT_FOUND",
-                MessageKey::NotFound,
-                "business catalog not found",
-                &meta.request_id,
-                meta.locale,
-            )
-        })?;
+    let biz = sqlx::query(
+        "SELECT id, name, business_type, business_field FROM businesses WHERE id::text = $1 OR lower(name) = lower($1) LIMIT 1",
+    )
+    .bind(business_slug.trim())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| AppError::from_db(e.into(), &meta.request_id, meta.locale))?
+    .ok_or_else(|| {
+        AppError::new(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            MessageKey::NotFound,
+            "business catalog not found",
+            &meta.request_id,
+            meta.locale,
+        )
+    })?;
     Ok(Json(ApiSuccess::new(
         json!({
             "business_id": biz.try_get::<Uuid, _>("id").ok(),
             "name": biz.try_get::<String, _>("name").unwrap_or_default(),
-            "slug": biz.try_get::<String, _>("slug").unwrap_or_default(),
+            "business_type": biz.try_get::<String, _>("business_type").unwrap_or_default(),
+            "business_field": biz.try_get::<String, _>("business_field").unwrap_or_default(),
             "items": []
         }),
         meta.request_id,

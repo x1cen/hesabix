@@ -2,7 +2,7 @@
 
 Hesabix v2 is a greenfield, **offline-first accounting platform** rewritten from scratch (inspired by [`hesabix/arc`](https://source.hesabix.ir/hesabix/arc)), targeting **Linux Server**, **Android**, **macOS**, **Windows**, and **Linux Desktop**.
 
-> **Status**: Pre-Beta (`v0.1.0-beta.4`) workspace implemented and tested against live PostgreSQL 16 (`NOBYPASSRLS`) and bundled AES-256 **SQLCipher**. Includes full Wave 1 core accounting CRUD + reversal, treasury double-entry posting, Iranian Tax/VAT engine (`10%` exclusive/inclusive/exempt/zero-rated + seasonal VAT summary), DB-backed FIFO/LIFO/WeightedAverage inventory valuation & negative-stock guard, Iranian payment gateway adapters (**Zarinpal, Zibal, IDPay, DigiPay, IranDargah**) with constant-time callback/webhook verification and idempotent receipt settlement, pure-Rust **Persian/RTL PDF (`GheychiFa` via `krilla` + `harfrust` + `unicode-bidi` + brand logo) / OOXML `.xlsx` / UTF-8 BOM CSV** report export generator, **GPUI 0.3** desktop (`.msi`, `.AppImage`, `.deb`, `.dmg`), and **Neo-Fintech Kotlin + Jetpack Compose** Android over panic-safe Rust JNI. All GitHub Actions workflows run **manually only** (`workflow_dispatch`). Legacy migration and `bcrypt` compatibility are intentionally omitted per `ADR-015`.
+> **Status**: **Complete Wave 1–6 parity (`173 / 173` upstream routers • `273` route paths / `386` HTTP method handlers)** implemented in pure Rust and tested against PostgreSQL 16 (`0001..0015`, `FORCE RLS` + `NOBYPASSRLS`) and bundled AES-256 **SQLCipher** (`0001..0003`, zero `REAL`). Includes all 49 Wave 1 routers (plus 18 extended routers), `ADR-014` plugin runtime (`16` compiled manifests + lifecycle hooks + sandboxed HScript evaluator), Wave 3 (`14/14`: Tax/Moadian, Zohal, FX revaluation, BOM/production, Code39 SVG barcodes, jobs), Wave 4 (`13/13`: CRM, club, warranty, distribution, repair, procurement, fixed assets, Iranian payroll, classified OA, marketplace), Wave 5 (`31/31`: integrations, telephony/notifications SSE, 5 Iranian payment gateways **Zarinpal/Zibal/IDPay/DigiPay/IranDargah**, wallet/pay pages, gzip+SHA-256 backups, storage, workflows, share links), Wave 6 (`66/66`: support, local AI/voice & tenant-pinned MCP, superadmin console with live RAM/swap telemetry), standalone `hesabix-migrate` CLI (`Plan 009`), pure-Rust **Persian/RTL PDF (`GheychiFa`) / OOXML `.xlsx` / UTF-8 BOM CSV** exports, **GPUI 0.3** desktop, **Kotlin + Jetpack Compose** Android JNI, and self-hosted Web Portal. GitHub Actions workflows run **manually only** (`workflow_dispatch`).
 
 ## Key Architecture Highlights
 
@@ -45,7 +45,8 @@ crates/
 ├── hesabix-sync/         # Push-first-then-pull engine, backoff, provisional remap, conflict queue, worker
 ├── hesabix-app/          # Cross-platform client viewmodels, security helpers, Argon2id PIN lock & GPUI 0.3 UI
 ├── hesabix-android-ffi/  # Panic-safe JNI cdylib bridge exposing SQLCipher + sync core to Kotlin Compose Android
-└── hesabix-plugin-sdk/   # Post-beta static plugin traits, classification gate, sandbox boundary
+├── hesabix-plugin-sdk/   # ADR-014 plugin traits, lifecycle registry, classification gate, sandboxed HScript
+└── hesabix-migrate/      # Plan 009 legacy PG read-only migration CLI, fail-closed perms, UUIDv7 map, parity gate
 
 apps/
 └── android/              # Native Kotlin + Jetpack Compose Material 3 Android application (Gradle 8.11 / AGP 8.7)

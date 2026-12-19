@@ -3569,6 +3569,7 @@ dependencies = [
  "gpui-kit",
  "hesabix-core",
  "hesabix-local-db",
+ "hesabix-plugin-sdk",
  "hesabix-proto",
  "hesabix-sync",
  "hex",

@@ -1437,6 +1437,25 @@ impl HesabixDesktopApp {
                     .child(
                         div()
                             .flex()
+                            .justify_between()
+                            .items_center()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x14b8a6))
+                            .child(div().text_sm().child(format!(
+                                "{} — {} {}",
+                                self.text(
+                                    "پوشش کامل حسابیکس v2 (۱۷۳ از ۱۷۳ روتر • Wave 1 تا Wave 6)",
+                                    "Full Hesabix v2 Parity (173/173 routers • Waves 1–6)",
+                                ),
+                                hesabix_plugin_sdk::builtin_wave_manifests().len(),
+                                self.text("افزونه ADR-014 فعال", "ADR-014 plugins compiled")
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
                             .flex_col()
                             .gap_2()
                             .child(

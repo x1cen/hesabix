@@ -1104,24 +1104,19 @@ async fn admin_list_businesses_handler(
     admin: AdminUser,
 ) -> Result<Json<ApiSuccess<Vec<Value>>>, AppError> {
     let rows = sqlx::query(
-        "SELECT id, name, slug, created_at FROM businesses ORDER BY created_at DESC LIMIT 200",
+        "SELECT id, name, business_type, business_field, created_at FROM businesses ORDER BY created_at DESC LIMIT 200",
     )
     .fetch_all(&state.db)
     .await
-    .map_err(|e| {
-        AppError::from_db(
-            e.into(),
-            &admin.auth.meta.request_id,
-            admin.auth.meta.locale,
-        )
-    })?;
+    .map_err(|e| AppError::from_db(e.into(), &admin.auth.meta.request_id, admin.auth.meta.locale))?;
     Ok(Json(ApiSuccess::new(
         rows.into_iter()
             .map(|r| {
                 json!({
                     "id": r.try_get::<Uuid, _>("id").ok(),
                     "name": r.try_get::<String, _>("name").unwrap_or_default(),
-                    "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
+                    "business_type": r.try_get::<String, _>("business_type").unwrap_or_default(),
+                    "business_field": r.try_get::<String, _>("business_field").unwrap_or_default(),
                     "created_at": r.try_get::<chrono::DateTime<Utc>, _>("created_at").ok(),
                 })
             })

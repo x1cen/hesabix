@@ -5,6 +5,7 @@
 pub mod core_accounting;
 pub mod error;
 pub mod key_store;
+pub mod parity_offline;
 pub mod paths;
 pub mod pool;
 pub mod repo;

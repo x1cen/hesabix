@@ -601,6 +601,39 @@ pub(crate) async fn web_portal_html_handler(State(state): State<AppState>) -> Re
         </div>
         <div id="sync-clients-list" class="muted" style="margin-top:10px">برای مشاهدهٔ آخرین زمان سینک دستگاه‌ها وارد شوید.</div>
       </section>
+
+      <section class="card" id="projects-plugins-card">
+        <h2 id="pp-heading">پروژه‌ها، تیم و افزونه‌ها (ADR-014)</h2>
+        <div class="row">
+          <input id="proj-code-input" type="text" placeholder="PRJ-1" style="flex:1; min-width:90px">
+          <input id="proj-name-input" type="text" placeholder="نام پروژه" style="flex:2; min-width:140px">
+          <button id="create-proj-btn" type="button">ثبت پروژه</button>
+        </div>
+        <div class="row">
+          <button id="refresh-projects-btn" class="ghost" type="button">بارگذاری پروژه‌ها</button>
+          <button id="refresh-plugins-btn" class="ghost" type="button">بارگذاری افزونه‌ها</button>
+        </div>
+        <div id="projects-list" class="muted" style="margin-top:8px"></div>
+        <div id="plugins-list" class="muted" style="margin-top:8px"></div>
+      </section>
+
+      <section class="card" id="wave-modules-card">
+        <h2 id="wave-heading">ماژول‌های سازمانی (Wave 3–6)</h2>
+        <p id="wave-badges" class="muted" style="margin:6px 0">مودیان • تسعیر ارز • BOM • حقوق و دستمزد • CRM • اتوماسیون طبقه‌بندی‌شده • پشتیبانی • AI / MCP</p>
+        <div class="row">
+          <button id="run-backup-btn" type="button">بکاپ فشرده (gzip)</button>
+          <button id="refresh-notifs-btn" class="ghost" type="button">اعلانات</button>
+        </div>
+        <div id="wave-status" class="muted" style="margin-top:8px"></div>
+      </section>
+
+      <section class="card" id="admin-monitoring-card">
+        <div class="row" style="margin-top:0; justify-content:space-between">
+          <h2 id="admin-mon-heading" style="margin:0">مانیتورینگ مدیر سیستم</h2>
+          <button id="refresh-admin-mon-btn" class="ghost" type="button">دریافت وضعیت</button>
+        </div>
+        <div id="admin-mon-output" class="muted" style="margin-top:10px">ویژهٔ کاربران سوپرادمین (RAM / Swap / کسب‌وکارها / افزونه‌ها).</div>
+      </section>
     </div>
   </div>
   <script src="/assets/web-portal.js" defer></script>
@@ -697,6 +730,15 @@ const WEB_PORTAL_JS: &str = r#"(function () {
     $("k-docs-lbl").textContent = tr("اسناد", "Documents");
     $("sync-clients-heading").textContent = tr("وضعیت آخرین سینک کلاینت‌ها", "Connected Sync Clients");
     $("refresh-clients-btn").textContent = tr("به‌روزرسانی", "Refresh");
+    $("pp-heading").textContent = tr("پروژه‌ها، تیم و افزونه‌ها (ADR-014)", "Projects, Team & Plugins (ADR-014)");
+    $("create-proj-btn").textContent = tr("ثبت پروژه", "Add Project");
+    $("refresh-projects-btn").textContent = tr("بارگذاری پروژه‌ها", "Load Projects");
+    $("refresh-plugins-btn").textContent = tr("بارگذاری افزونه‌ها", "Load Plugins");
+    $("wave-heading").textContent = tr("ماژول‌های سازمانی (Wave 3–6)", "Enterprise Modules (Waves 3–6)");
+    $("run-backup-btn").textContent = tr("بکاپ فشرده (gzip)", "Run Gzip Backup");
+    $("refresh-notifs-btn").textContent = tr("اعلانات", "Notifications");
+    $("admin-mon-heading").textContent = tr("مانیتورینگ مدیر سیستم", "Superadmin Monitoring");
+    $("refresh-admin-mon-btn").textContent = tr("دریافت وضعیت", "Load Metrics");
   }
 
   async function apiJson(path, opts = {}) {
@@ -950,6 +992,112 @@ const WEB_PORTAL_JS: &str = r#"(function () {
         showToast(String(e.message || e));
       }
     });
+  });
+
+  async function loadProjects() {
+    if (!accessToken || !activeBusinessId) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    const box = $("projects-list");
+    box.replaceChildren();
+    try {
+      const items = await apiJson("/api/v2/projects");
+      if (!Array.isArray(items) || items.length === 0) {
+        box.textContent = tr("پروژه‌ای ثبت نشده است.", "No projects yet.");
+        return;
+      }
+      items.slice(0, 10).forEach((p) => {
+        const line = document.createElement("div");
+        line.textContent = (p.code || "") + " — " + (p.name || "");
+        box.appendChild(line);
+      });
+    } catch (e) {
+      box.textContent = String(e.message || e);
+    }
+  }
+  async function loadPlugins() {
+    if (!accessToken || !activeBusinessId) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    const box = $("plugins-list");
+    box.replaceChildren();
+    try {
+      const items = await apiJson("/api/v2/businesses/plugins");
+      items.forEach((p) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.style.marginTop = "4px";
+        const lbl = document.createElement("span");
+        lbl.textContent = p.name + " [" + (p.is_enabled ? tr("فعال", "ON") : tr("غیرفعال", "OFF")) + "]";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ghost";
+        btn.textContent = p.is_enabled ? tr("غیرفعال‌سازی", "Disable") : tr("فعال‌سازی", "Enable");
+        btn.addEventListener("click", async () => {
+          try {
+            const action = p.is_enabled ? "disable" : "enable";
+            await apiJson("/api/v2/businesses/plugins/" + encodeURIComponent(p.id) + "/" + action, { method: "POST" });
+            loadPlugins();
+          } catch (e) {
+            showToast(String(e.message || e));
+          }
+        });
+        row.appendChild(lbl);
+        row.appendChild(btn);
+        box.appendChild(row);
+      });
+    } catch (e) {
+      box.textContent = String(e.message || e);
+    }
+  }
+  $("create-proj-btn").addEventListener("click", async () => {
+    if (!accessToken || !activeBusinessId) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    const code = $("proj-code-input").value.trim();
+    const name = $("proj-name-input").value.trim();
+    if (!code || !name) return showToast(tr("کد و نام پروژه الزامی است.", "Code and name are required."));
+    try {
+      await apiJson("/api/v2/projects", { method: "POST", body: JSON.stringify({ code, name }) });
+      $("proj-code-input").value = "";
+      $("proj-name-input").value = "";
+      showToast(tr("پروژه ثبت شد.", "Project created."));
+      loadProjects();
+    } catch (e) {
+      showToast(String(e.message || e));
+    }
+  });
+  $("refresh-projects-btn").addEventListener("click", loadProjects);
+  $("refresh-plugins-btn").addEventListener("click", loadPlugins);
+  $("run-backup-btn").addEventListener("click", async () => {
+    if (!accessToken || !activeBusinessId) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    try {
+      const b = await apiJson("/api/v2/backups/run", { method: "POST" });
+      $("wave-status").textContent = tr("بکاپ انجام شد: ", "Backup completed: ") + String(b.size_bytes || 0) + " B • SHA-256 " + String(b.sha256_hex || "").slice(0, 12);
+    } catch (e) {
+      $("wave-status").textContent = String(e.message || e);
+    }
+  });
+  $("refresh-notifs-btn").addEventListener("click", async () => {
+    if (!accessToken || !activeBusinessId) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    const box = $("wave-status");
+    box.replaceChildren();
+    try {
+      const items = await apiJson("/api/v2/notifications");
+      box.textContent = tr("تعداد اعلانات: ", "Notifications: ") + String(Array.isArray(items) ? items.length : 0);
+    } catch (e) {
+      box.textContent = String(e.message || e);
+    }
+  });
+  $("refresh-admin-mon-btn").addEventListener("click", async () => {
+    if (!accessToken) return showToast(tr("ابتدا وارد شوید.", "Sign in first."));
+    const box = $("admin-mon-output");
+    try {
+      const m = await apiJson("/api/v2/admin/monitoring");
+      const host = m.host || {};
+      const cnt = m.counts || {};
+      box.textContent = "RAM: " + String(host.mem_available_kb || 0) + "/" + String(host.mem_total_kb || 0)
+        + " KiB • Swap: " + String(host.swap_used_percent || 0)
+        + "% • " + tr("کسب‌وکارها: ", "Businesses: ") + String(cnt.businesses || 0)
+        + " • " + tr("کاربران: ", "Users: ") + String(cnt.users || 0)
+        + " • " + tr("افزونه‌ها: ", "Plugins: ") + String(m.plugins_registered || 0);
+    } catch (e) {
+      box.textContent = tr("دسترسی محدود به سوپرادمین یا خطا: ", "Superadmin only or error: ") + String(e.message || e);
+    }
   });
 
   applyLang();

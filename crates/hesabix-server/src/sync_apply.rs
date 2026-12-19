@@ -148,6 +148,20 @@ async fn process_single_op(
         return Ok(out);
     }
 
+    // 2b. Validate against registered ADR-014 plugin sync codecs before dispatch.
+    if let Err(err) = state.plugin_registry.validate_sync_op(&op) {
+        let out = quarantine(
+            &mut tx,
+            &op,
+            ConflictReason::ValidationError,
+            &err.to_string(),
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(out);
+    }
+
     // 3. Dispatch by entity type while enforcing RBAC + Tier 1/Tier 2 rules.
     let result = match op.entity_type.as_str() {
         "person" => {
@@ -695,6 +709,15 @@ async fn process_single_op(
                 }
             }
         }
+        "project"
+        | "frequent_description"
+        | "table_setting"
+        | "warehouse_location"
+        | "price_list"
+        | "bom"
+        | "production_order"
+        | "crm_lead"
+        | "distribution_visit" => apply_parity_entity(&mut tx, ctx, &op, hlc).await?,
         other => {
             quarantine(
                 &mut tx,
@@ -742,4 +765,317 @@ async fn quarantine(
         message: message.to_owned(),
         server_snapshot: server_snapshot.cloned(),
     })
+}
+
+async fn apply_parity_entity(
+    tx: &mut hesabix_db_pg::TenantTx<'_>,
+    ctx: &TenantContext,
+    op: &OutboxOpDto,
+    hlc: hesabix_core::hlc::Hlc,
+) -> Result<OpOutcome, DbError> {
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+    use uuid::Uuid;
+
+    let required = match op.entity_type.as_str() {
+        "project" => PermissionFlag::WriteAccounting,
+        "frequent_description" | "table_setting" => PermissionFlag::Join,
+        "warehouse_location" | "price_list" | "bom" | "production_order" => {
+            PermissionFlag::WriteInventory
+        }
+        "crm_lead" | "distribution_visit" => PermissionFlag::WritePersons,
+        _ => PermissionFlag::ManageBusiness,
+    };
+    if ctx.require(required).is_err() {
+        return quarantine(
+            tx,
+            op,
+            ConflictReason::PermissionDenied,
+            "missing required permission for parity entity",
+            None,
+        )
+        .await;
+    }
+
+    let p = &op.payload_json;
+    let biz = tx.business_id().as_uuid();
+    let eid = op.entity_id;
+    sqlx::query("SAVEPOINT op_apply").execute(tx.conn()).await?;
+
+    let apply_res: Result<(), sqlx::Error> = match op.entity_type.as_str() {
+        "project" => sqlx::query(
+            "INSERT INTO projects (id, business_id, code, name, is_active)
+                 VALUES ($1,$2,$3,$4,TRUE)
+                 ON CONFLICT (business_id, id) DO UPDATE SET name = EXCLUDED.name",
+        )
+        .bind(eid)
+        .bind(biz)
+        .bind(p["code"].as_str().unwrap_or("PRJ").trim())
+        .bind(p["name"].as_str().unwrap_or("Project").trim())
+        .execute(tx.conn())
+        .await
+        .map(|_| ()),
+        "frequent_description" => {
+            let scope = match p["scope"].as_str() {
+                Some("invoice" | "treasury" | "journal" | "warehouse") => {
+                    p["scope"].as_str().unwrap_or("all")
+                }
+                _ => "all",
+            };
+            let body = p["text_body"]
+                .as_str()
+                .or_else(|| p["text"].as_str())
+                .unwrap_or("")
+                .trim();
+            sqlx::query(
+                "INSERT INTO frequent_descriptions (id, business_id, scope, label, text)
+                 VALUES ($1,$2,$3,$4,$5)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(scope)
+            .bind(body.chars().take(64).collect::<String>())
+            .bind(body)
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "table_setting" => {
+            let tkey = p["table_key"].as_str().unwrap_or("default").trim();
+            let preset = p
+                .get("preset_json")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            sqlx::query(
+                "INSERT INTO business_data_table_settings (business_id, user_id, table_key, settings_json, updated_at)
+                 VALUES ($1,$2,$3,$4,NOW())
+                 ON CONFLICT (business_id, user_id, table_key) DO UPDATE SET settings_json = EXCLUDED.settings_json, updated_at = NOW()",
+            )
+            .bind(biz)
+            .bind(ctx.user_id.as_uuid())
+            .bind(tkey)
+            .bind(preset)
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "warehouse_location" => {
+            let Some(wh_id) = p["warehouse_id"]
+                .as_str()
+                .and_then(|s| Uuid::from_str(s).ok())
+            else {
+                sqlx::query("ROLLBACK TO SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                return quarantine(
+                    tx,
+                    op,
+                    ConflictReason::ValidationError,
+                    "warehouse_id UUID required",
+                    None,
+                )
+                .await;
+            };
+            sqlx::query(
+                "INSERT INTO warehouse_locations (id, business_id, warehouse_id, code, name)
+                 VALUES ($1,$2,$3,$4,$5)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(wh_id)
+            .bind(p["code"].as_str().unwrap_or("BIN").trim())
+            .bind(
+                p["label"]
+                    .as_str()
+                    .or_else(|| p["name"].as_str())
+                    .unwrap_or("Location")
+                    .trim(),
+            )
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "price_list" => sqlx::query(
+            "INSERT INTO price_lists (id, business_id, code, name, is_active)
+                 VALUES ($1,$2,$3,$4,TRUE)
+                 ON CONFLICT (business_id, id) DO UPDATE SET name = EXCLUDED.name",
+        )
+        .bind(eid)
+        .bind(biz)
+        .bind(p["code"].as_str().unwrap_or("PL").trim())
+        .bind(p["name"].as_str().unwrap_or("Price List").trim())
+        .execute(tx.conn())
+        .await
+        .map(|_| ()),
+        "bom" => {
+            let Some(prod_id) = p["product_id"]
+                .as_str()
+                .and_then(|s| Uuid::from_str(s).ok())
+            else {
+                sqlx::query("ROLLBACK TO SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                return quarantine(
+                    tx,
+                    op,
+                    ConflictReason::ValidationError,
+                    "product_id UUID required for bom",
+                    None,
+                )
+                .await;
+            };
+            let overhead = p["overhead_cost"]
+                .as_str()
+                .and_then(|s| Decimal::from_str(s.trim()).ok())
+                .unwrap_or(Decimal::ZERO);
+            sqlx::query(
+                "INSERT INTO boms (id, business_id, code, name, finished_product_id, overhead_cost, is_active)
+                 VALUES ($1,$2,$3,$4,$5,$6,TRUE)
+                 ON CONFLICT (business_id, id) DO UPDATE SET name = EXCLUDED.name",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(p["code"].as_str().unwrap_or("BOM").trim())
+            .bind(p["name"].as_str().unwrap_or("BOM").trim())
+            .bind(prod_id)
+            .bind(overhead)
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "production_order" => {
+            let (Some(bom_id), Some(wh_id)) = (
+                p["bom_id"].as_str().and_then(|s| Uuid::from_str(s).ok()),
+                p["warehouse_id"]
+                    .as_str()
+                    .and_then(|s| Uuid::from_str(s).ok()),
+            ) else {
+                sqlx::query("ROLLBACK TO SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                sqlx::query("RELEASE SAVEPOINT op_apply")
+                    .execute(tx.conn())
+                    .await?;
+                return quarantine(
+                    tx,
+                    op,
+                    ConflictReason::ValidationError,
+                    "bom_id and warehouse_id UUIDs required",
+                    None,
+                )
+                .await;
+            };
+            let qty = p["quantity"]
+                .as_str()
+                .and_then(|s| Decimal::from_str(s.trim()).ok())
+                .unwrap_or(Decimal::ONE);
+            sqlx::query(
+                "INSERT INTO production_orders (id, business_id, bom_id, warehouse_id, order_code, output_qty, status)
+                 VALUES ($1,$2,$3,$4,$5,$6,'planned')
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(bom_id)
+            .bind(wh_id)
+            .bind(p["order_code"].as_str().unwrap_or("PO-1").trim())
+            .bind(qty)
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "crm_lead" => {
+            let stage = match p["stage"].as_str() {
+                Some("contacted" | "qualified" | "proposal" | "won" | "lost") => {
+                    p["stage"].as_str().unwrap_or("new")
+                }
+                _ => "new",
+            };
+            let est = p["estimated_value"]
+                .as_str()
+                .and_then(|s| Decimal::from_str(s.trim()).ok())
+                .unwrap_or(Decimal::ZERO);
+            sqlx::query(
+                "INSERT INTO crm_leads (id, business_id, full_name, phone, stage, estimated_value)
+                 VALUES ($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(p["full_name"].as_str().unwrap_or("Lead").trim())
+            .bind(p["phone"].as_str())
+            .bind(stage)
+            .bind(est)
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        "distribution_visit" => {
+            let route_id = p["route_id"].as_str().and_then(|s| Uuid::from_str(s).ok());
+            let person_id = p["person_id"].as_str().and_then(|s| Uuid::from_str(s).ok());
+            sqlx::query(
+                "INSERT INTO distribution_visits (id, business_id, route_id, person_id, outcome, notes)
+                 VALUES ($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(eid)
+            .bind(biz)
+            .bind(route_id)
+            .bind(person_id)
+            .bind(p["outcome"].as_str().unwrap_or("visited").trim())
+            .bind(p["notes"].as_str())
+            .execute(tx.conn())
+            .await
+            .map(|_| ())
+        }
+        _ => Ok(()),
+    };
+
+    match apply_res {
+        Ok(()) => {
+            sqlx::query("RELEASE SAVEPOINT op_apply")
+                .execute(tx.conn())
+                .await?;
+            let seq = sync_changelog::append_event(
+                tx,
+                &op.entity_type,
+                op.entity_id,
+                op.op_kind,
+                1,
+                hlc,
+                &op.payload_json,
+            )
+            .await?;
+            Ok(OpOutcome::Acked {
+                op_id: op.op_id,
+                server_seq: seq,
+                server_version: 1,
+                canonical_code: None,
+            })
+        }
+        Err(err) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT op_apply")
+                .execute(tx.conn())
+                .await?;
+            sqlx::query("RELEASE SAVEPOINT op_apply")
+                .execute(tx.conn())
+                .await?;
+            quarantine(
+                tx,
+                op,
+                ConflictReason::ValidationError,
+                &format!("parity op failed: {err}"),
+                None,
+            )
+            .await
+        }
+    }
 }

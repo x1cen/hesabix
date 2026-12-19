@@ -399,3 +399,94 @@ pub async fn list_remote_businesses(
         }
     }
 }
+
+async fn fetch_authed_json<T: serde::de::DeserializeOwned>(
+    base_url: &str,
+    path: &str,
+    access_token: &SecretString,
+    business_id: Option<BusinessId>,
+) -> Result<T, SyncError> {
+    let base = base_url.trim().trim_end_matches('/');
+    let client = build_branding_http_client()?;
+    let mut builder = client
+        .get(format!("{base}{path}"))
+        .bearer_auth(access_token.expose_secret());
+    if let Some(bid) = business_id {
+        builder = builder.header("x-business-id", bid.to_string());
+    }
+    let resp = builder.send().await?;
+    match resp.status().as_u16() {
+        200..=299 => {
+            let env: ApiSuccess<T> = resp.json().await?;
+            Ok(env.data)
+        }
+        401 => Err(SyncError::AuthRequired),
+        403 => Err(SyncError::MembershipRevoked),
+        status => {
+            let body = resp.text().await.unwrap_or_default();
+            Err(SyncError::Server { status, body })
+        }
+    }
+}
+
+/// Fetches business projects from `/api/v2/projects`.
+pub async fn fetch_projects(
+    base_url: &str,
+    access_token: &SecretString,
+    business_id: BusinessId,
+) -> Result<Vec<serde_json::Value>, SyncError> {
+    fetch_authed_json(
+        base_url,
+        "/api/v2/projects",
+        access_token,
+        Some(business_id),
+    )
+    .await
+}
+
+/// Fetches ADR-014 tenant plugin states from `/api/v2/businesses/plugins`.
+pub async fn fetch_business_plugins(
+    base_url: &str,
+    access_token: &SecretString,
+    business_id: BusinessId,
+) -> Result<Vec<serde_json::Value>, SyncError> {
+    fetch_authed_json(
+        base_url,
+        "/api/v2/businesses/plugins",
+        access_token,
+        Some(business_id),
+    )
+    .await
+}
+
+/// Fetches tenant backup records from `/api/v2/backups`.
+pub async fn fetch_backups(
+    base_url: &str,
+    access_token: &SecretString,
+    business_id: BusinessId,
+) -> Result<Vec<serde_json::Value>, SyncError> {
+    fetch_authed_json(base_url, "/api/v2/backups", access_token, Some(business_id)).await
+}
+
+/// Fetches tenant notifications from `/api/v2/notifications`.
+pub async fn fetch_notifications(
+    base_url: &str,
+    access_token: &SecretString,
+    business_id: BusinessId,
+) -> Result<Vec<serde_json::Value>, SyncError> {
+    fetch_authed_json(
+        base_url,
+        "/api/v2/notifications",
+        access_token,
+        Some(business_id),
+    )
+    .await
+}
+
+/// Fetches superadmin host telemetry from `/api/v2/admin/monitoring`.
+pub async fn fetch_admin_monitoring(
+    base_url: &str,
+    access_token: &SecretString,
+) -> Result<serde_json::Value, SyncError> {
+    fetch_authed_json(base_url, "/api/v2/admin/monitoring", access_token, None).await
+}

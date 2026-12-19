@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 const INITIAL_SCHEMA: &str = include_str!("../migrations/0001_initial_local_schema.sql");
 const CORE_ACCOUNTING_SCHEMA: &str = include_str!("../migrations/0002_full_core_accounting.sql");
+const FULL_PARITY_SCHEMA: &str = include_str!("../migrations/0003_full_parity_offline.sql");
 
 /// Executes mandatory SQLCipher initialization sequence on EVERY opened connection:
 /// `PRAGMA key` MUST be statement #1 BEFORE `WAL` or any schema access (`R-15`, `S4 I1`).
@@ -55,6 +56,7 @@ impl LocalVault {
         init_cipher_conn(&conn, dek)?;
         conn.execute_batch(INITIAL_SCHEMA)?;
         conn.execute_batch(CORE_ACCOUNTING_SCHEMA)?;
+        conn.execute_batch(FULL_PARITY_SCHEMA)?;
         Ok(Self {
             path: path.to_owned(),
             writer: Arc::new(Mutex::new(conn)),
