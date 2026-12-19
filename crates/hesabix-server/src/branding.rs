@@ -88,12 +88,34 @@ pub async fn resolve_instance_branding(
 
 /// Resolves effective brand name for report exports inside an active tenant transaction.
 pub async fn resolve_effective_brand_name(state: &AppState, tx: &mut TenantTx<'_>) -> String {
-    if let Ok(Some(row)) = repos::get_business_branding(tx).await
-        && !row.brand_name.trim().is_empty()
-    {
-        return row.brand_name;
+    resolve_effective_branding(state, tx).await.0
+}
+
+/// Resolves effective brand name and optional raster logo `(mime, bytes)` for
+/// report exports inside an active tenant transaction, falling back to instance
+/// branding whenever tenant-level overrides are unset.
+pub async fn resolve_effective_branding(
+    state: &AppState,
+    tx: &mut TenantTx<'_>,
+) -> (String, Option<(String, Vec<u8>)>) {
+    let (inst_name, inst_mime, inst_bytes, _) = resolve_instance_branding(state).await;
+    let (mut name, mut logo_mime, mut logo_bytes) = (inst_name, inst_mime, inst_bytes);
+    if let Ok(Some(row)) = repos::get_business_branding(tx).await {
+        if !row.brand_name.trim().is_empty() {
+            name = row.brand_name;
+        }
+        if let (Some(mime), Some(bytes)) = (row.logo_mime, row.logo_bytes)
+            && !bytes.is_empty()
+        {
+            logo_mime = Some(mime);
+            logo_bytes = Some(bytes);
+        }
     }
-    resolve_instance_branding(state).await.0
+    let logo = match (logo_mime, logo_bytes) {
+        (Some(mime), Some(bytes)) if !bytes.is_empty() => Some((mime, bytes)),
+        _ => None,
+    };
+    (name, logo)
 }
 
 fn to_dto(

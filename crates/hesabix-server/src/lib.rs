@@ -9,6 +9,7 @@ pub mod extractors;
 pub mod handlers_ext;
 pub mod middleware;
 pub mod payments;
+pub(crate) mod pdf_engine;
 pub mod report_export;
 pub mod routes;
 pub mod state;

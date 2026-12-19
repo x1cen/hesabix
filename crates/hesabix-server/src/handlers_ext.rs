@@ -8,7 +8,7 @@ use crate::payments::{
     generate_callback_token, initiate_gateway_payment, validate_callback_base_url,
     verify_callback_token_ct, verify_gateway_payment,
 };
-use crate::report_export::{ExportFormat, ReportTable, render_report};
+use crate::report_export::{ExportFormat, ReportTable, render_report_with_logo};
 use crate::state::AppState;
 use axum::Json;
 use axum::body::Bytes;
@@ -63,8 +63,13 @@ fn not_found(entity: &str, tenant: &Tenant) -> AppError {
     )
 }
 
-fn export_response(table: &ReportTable, format: ExportFormat, slug: &str) -> Response {
-    let bytes = render_report(table, format);
+fn export_response(
+    table: &ReportTable,
+    format: ExportFormat,
+    slug: &str,
+    logo: Option<(&str, &[u8])>,
+) -> Response {
+    let bytes = render_report_with_logo(table, format, logo);
     let filename = format!("{slug}.{}", format.extension());
     (
         StatusCode::OK,
@@ -1904,7 +1909,7 @@ pub(crate) async fn export_trial_balance_handler(
     let rows = repos::trial_balance(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
-    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
+    let (brand, logo) = crate::branding::resolve_effective_branding(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -1946,6 +1951,7 @@ pub(crate) async fn export_trial_balance_handler(
         &table,
         q.format.unwrap_or_default(),
         "trial-balance",
+        logo.as_ref().map(|(m, b)| (m.as_str(), b.as_slice())),
     ))
 }
 
@@ -1966,7 +1972,7 @@ pub(crate) async fn export_pnl_handler(
     let pnl = repos::pnl_report(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
-    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
+    let (brand, logo) = crate::branding::resolve_effective_branding(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -2002,6 +2008,7 @@ pub(crate) async fn export_pnl_handler(
         &table,
         q.format.unwrap_or_default(),
         "profit-and-loss",
+        logo.as_ref().map(|(m, b)| (m.as_str(), b.as_slice())),
     ))
 }
 
@@ -2022,7 +2029,7 @@ pub(crate) async fn export_balance_sheet_handler(
     let bs = repos::balance_sheet_report(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
-    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
+    let (brand, logo) = crate::branding::resolve_effective_branding(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -2055,6 +2062,7 @@ pub(crate) async fn export_balance_sheet_handler(
         &table,
         q.format.unwrap_or_default(),
         "balance-sheet",
+        logo.as_ref().map(|(m, b)| (m.as_str(), b.as_slice())),
     ))
 }
 
@@ -2073,7 +2081,7 @@ pub(crate) async fn export_inventory_valuation_handler(
         .await
         .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let rep = compute_valuation_report(&mut tx, q.method, None).await?;
-    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
+    let (brand, logo) = crate::branding::resolve_effective_branding(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -2120,6 +2128,7 @@ pub(crate) async fn export_inventory_valuation_handler(
         &table,
         q.format.unwrap_or_default(),
         "inventory-valuation",
+        logo.as_ref().map(|(m, b)| (m.as_str(), b.as_slice())),
     ))
 }
 
@@ -2144,7 +2153,7 @@ pub(crate) async fn export_vat_summary_handler(
     let vat = repos::vat_period_summary(&mut tx, from, to)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
-    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
+    let (brand, logo) = crate::branding::resolve_effective_branding(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -2187,5 +2196,6 @@ pub(crate) async fn export_vat_summary_handler(
         &table,
         q.format.unwrap_or_default(),
         "vat-summary",
+        logo.as_ref().map(|(m, b)| (m.as_str(), b.as_slice())),
     ))
 }

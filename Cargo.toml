@@ -78,6 +78,11 @@ gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", 
 # Android JNI FFI bridge (used exclusively by crates/hesabix-android-ffi)
 jni = "0.21"
 
+# Pure-Rust Persian/RTL PDF rendering (krilla + HarfRust + Unicode BiDi)
+krilla = { version = "0.7", default-features = false, features = ["raster-images"] }
+harfrust = "0.12"
+unicode-bidi = "0.3"
+
 # Testing
 proptest = "1"
 http = "1"

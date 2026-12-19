@@ -294,9 +294,11 @@ fn report_export_generates_valid_pdf_xlsx_and_csv() {
     };
 
     let pdf = render_report(&table, ExportFormat::Pdf);
-    assert!(pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(pdf.starts_with(b"%PDF-1."));
     let pdf_txt = String::from_utf8_lossy(&pdf);
-    assert!(pdf_txt.contains("xref\n") && pdf_txt.trim_end().ends_with("%%EOF"));
+    assert!(pdf_txt.contains("startxref") && pdf_txt.trim_end().ends_with("%%EOF"));
+    assert!(pdf_txt.contains("/CIDFontType2"));
+    assert!(pdf_txt.contains("/ToUnicode"));
 
     let xlsx = render_report(&table, ExportFormat::Xlsx);
     assert!(xlsx.starts_with(&[b'P', b'K', 0x03, 0x04]));
@@ -897,7 +899,7 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
 
     // 6. Export endpoints return valid PDF / XLSX / CSV binaries.
     for (fmt, ct, magic) in [
-        ("pdf", "application/pdf", &b"%PDF-1.4"[..]),
+        ("pdf", "application/pdf", &b"%PDF-1."[..]),
         (
             "xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

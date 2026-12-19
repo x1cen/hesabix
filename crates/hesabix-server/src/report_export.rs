@@ -1,6 +1,6 @@
-//! Pure-Rust financial report exporter producing valid PDF 1.4, OOXML `.xlsx`,
-//! and formula-safe UTF-8 BOM `.csv` binaries with zero external dependencies,
-//! zero `unsafe`, and zero floating-point arithmetic.
+//! Pure-Rust financial report exporter producing Unicode Persian/RTL PDF
+//! (`GheychiFa` embedded via `krilla` + `harfrust` + `unicode-bidi`), OOXML
+//! `.xlsx`, and formula-safe UTF-8 BOM `.csv` binaries with zero `unsafe`.
 
 use serde::Deserialize;
 
@@ -8,7 +8,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
-    /// Adobe PDF 1.4 vector table report.
+    /// Unicode Persian/RTL A4 PDF vector report with embedded `GheychiFa` fonts.
     Pdf,
     /// Microsoft Excel OpenXML `.xlsx` workbook (full UTF-8 Persian/Latin).
     Xlsx,
@@ -56,13 +56,24 @@ pub struct ReportTable {
     pub summary: Vec<(String, String)>,
 }
 
-/// Renders a `ReportTable` into the requested binary format.
+/// Renders a `ReportTable` into the requested binary format without a logo.
 #[must_use]
 pub fn render_report(table: &ReportTable, format: ExportFormat) -> Vec<u8> {
+    render_report_with_logo(table, format, None)
+}
+
+/// Renders a `ReportTable` into the requested binary format, optionally
+/// embedding a validated white-label raster logo `(mime, bytes)` into PDF output.
+#[must_use]
+pub fn render_report_with_logo(
+    table: &ReportTable,
+    format: ExportFormat,
+    logo: Option<(&str, &[u8])>,
+) -> Vec<u8> {
     match format {
         ExportFormat::Csv => render_csv(table),
         ExportFormat::Xlsx => render_xlsx(table),
-        ExportFormat::Pdf => render_pdf(table),
+        ExportFormat::Pdf => render_pdf_with_logo(table, logo),
     }
 }
 
@@ -397,241 +408,28 @@ fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     buf
 }
 
-fn pdf_ascii(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for ch in s.chars().take(max_chars) {
-        let mapped = match ch {
-            '\\' => "\\\\".to_owned(),
-            '(' => "\\(".to_owned(),
-            ')' => "\\)".to_owned(),
-            c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
-            '۰' => "0".to_owned(),
-            '۱' => "1".to_owned(),
-            '۲' => "2".to_owned(),
-            '۳' => "3".to_owned(),
-            '۴' => "4".to_owned(),
-            '۵' => "5".to_owned(),
-            '۶' => "6".to_owned(),
-            '۷' => "7".to_owned(),
-            '۸' => "8".to_owned(),
-            '۹' => "9".to_owned(),
-            ' ' => " ".to_owned(),
-            _ => "?".to_owned(),
-        };
-        out.push_str(&mapped);
-    }
-    out
-}
-
-fn pdf_utf16be_hex(s: &str) -> String {
-    let mut out = String::from("<FEFF");
-    for unit in s.encode_utf16() {
-        out.push_str(&format!("{unit:04X}"));
-    }
-    out.push('>');
-    out
-}
-
-/// Renders a valid multi-page `%PDF-1.4` vector report document using integer points (zero floats).
+/// Renders a multi-page Unicode Persian/RTL A4 PDF report with embedded `GheychiFa` fonts.
 #[must_use]
 pub fn render_pdf(table: &ReportTable) -> Vec<u8> {
-    let page_w = 595i32;
-    let page_h = 842i32;
-    let margin = 36i32;
-    let content_w = page_w - margin * 2;
-    let col_count = table.headers.len().max(1);
-    let col_w = content_w / i32::try_from(col_count).unwrap_or(1);
-    let rows_per_page = 30usize;
-    let total_pages = table.rows.len().max(1).div_ceil(rows_per_page);
+    render_pdf_with_logo(table, None)
+}
 
-    let mut page_streams: Vec<String> = Vec::with_capacity(total_pages);
-    for p in 0..total_pages {
-        let mut s = String::new();
-        // Teal header banner
-        s.push_str(&format!(
-            "0.059 0.463 0.431 rg\n{margin} {} {content_w} 54 re f\n",
-            page_h - margin - 54
-        ));
-        s.push_str("1 1 1 rg\n");
-        s.push_str(&format!(
-            "BT /F2 15 Tf {} {} Td ({}) Tj ET\n",
-            margin + 12,
-            page_h - margin - 26,
-            pdf_ascii(&table.title, 70)
-        ));
-        s.push_str(&format!(
-            "BT /F1 9 Tf {} {} Td ({}  |  Page {}/{}) Tj ET\n",
-            margin + 12,
-            page_h - margin - 43,
-            pdf_ascii(&table.subtitle, 80),
-            p + 1,
-            total_pages
-        ));
-
-        // Table header row
-        let mut y = page_h - margin - 82;
-        s.push_str(&format!(
-            "0.886 0.910 0.941 rg\n{margin} {} {content_w} 22 re f\n",
-            y
-        ));
-        s.push_str("0.059 0.090 0.165 rg\n");
-        for (ci, h) in table.headers.iter().enumerate() {
-            let x = margin + i32::try_from(ci).unwrap_or(0) * col_w + 4;
-            s.push_str(&format!(
-                "BT /F2 9 Tf {x} {} Td ({}) Tj ET\n",
-                y + 7,
-                pdf_ascii(h, 24)
-            ));
-        }
-
-        let start = p * rows_per_page;
-        let end = (start + rows_per_page).min(table.rows.len());
-        for (ri, row) in table.rows.get(start..end).unwrap_or(&[]).iter().enumerate() {
-            y -= 20;
-            if ri % 2 == 1 {
-                s.push_str(&format!(
-                    "0.965 0.973 0.984 rg\n{margin} {y} {content_w} 20 re f\n"
-                ));
-            }
-            s.push_str("0.886 0.910 0.941 RG 0.5 w\n");
-            s.push_str(&format!("{margin} {y} m {} {y} l S\n", margin + content_w));
-            s.push_str("0.118 0.161 0.231 rg\n");
-            for (ci, cell) in row.iter().enumerate() {
-                let x = margin + i32::try_from(ci).unwrap_or(0) * col_w + 4;
-                s.push_str(&format!(
-                    "BT /F1 8 Tf {x} {} Td ({}) Tj ET\n",
-                    y + 6,
-                    pdf_ascii(cell, 26)
-                ));
-            }
-        }
-
-        if p + 1 == total_pages && !table.summary.is_empty() {
-            y -= 30;
-            let box_h = i32::try_from(table.summary.len()).unwrap_or(1) * 16 + 14;
-            if y - box_h >= margin {
-                s.push_str(&format!(
-                    "0.941 0.992 0.980 rg\n{margin} {} {content_w} {box_h} re f\n",
-                    y - box_h + 18
-                ));
-                s.push_str("0.059 0.463 0.431 rg\n");
-                for (k, v) in &table.summary {
-                    s.push_str(&format!(
-                        "BT /F2 9 Tf {} {} Td ({}: {}) Tj ET\n",
-                        margin + 10,
-                        y,
-                        pdf_ascii(k, 36),
-                        pdf_ascii(v, 36)
-                    ));
-                    y -= 16;
-                }
-            }
-        }
-
-        // Footer
-        s.push_str("0.392 0.455 0.545 rg\n");
-        s.push_str(&format!(
-            "BT /F1 8 Tf {margin} {} Td (Generated by Hesabix v2 Pure-Rust Reporting Engine) Tj ET\n",
-            margin - 10
-        ));
-        page_streams.push(s);
-    }
-
-    // Object numbering:
-    // 1 = Catalog, 2 = Pages, 3 = F1 (Helvetica), 4 = F2 (Helvetica-Bold), 5 = Info
-    // For each page p: 6 + p*2 = Page, 6 + p*2 + 1 = Content stream
-    let mut pdf = Vec::<u8>::new();
-    let mut offsets = Vec::<usize>::new();
-    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
-
-    let push_obj = |buf: &mut Vec<u8>, offs: &mut Vec<usize>, num: usize, body: &[u8]| {
-        offs.push(buf.len());
-        buf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
-        buf.extend_from_slice(body);
-        buf.extend_from_slice(b"\nendobj\n");
-    };
-
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        1,
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-    );
-
-    let kids: Vec<String> = (0..total_pages)
-        .map(|p| format!("{} 0 R", 6 + p * 2))
-        .collect();
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        2,
-        format!(
-            "<< /Type /Pages /Kids [{}] /Count {total_pages} >>",
-            kids.join(" ")
-        )
-        .as_bytes(),
-    );
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        3,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    );
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        4,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-    );
-    push_obj(
-        &mut pdf,
-        &mut offsets,
-        5,
-        format!(
-            "<< /Title {} /Producer (Hesabix v2) >>",
-            pdf_utf16be_hex(&table.title)
-        )
-        .as_bytes(),
-    );
-
-    for (p, stream) in page_streams.iter().enumerate() {
-        let page_num = 6 + p * 2;
-        let content_num = page_num + 1;
-        push_obj(
-            &mut pdf,
-            &mut offsets,
-            page_num,
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_num} 0 R >>"
-            )
-            .as_bytes(),
-        );
-        let sb = stream.as_bytes();
-        let mut content_body = format!("<< /Length {} >>\nstream\n", sb.len()).into_bytes();
-        content_body.extend_from_slice(sb);
-        content_body.extend_from_slice(b"\nendstream");
-        push_obj(&mut pdf, &mut offsets, content_num, &content_body);
-    }
-
-    let xref_offset = pdf.len();
-    let total_objs = offsets.len() + 1;
-    pdf.extend_from_slice(format!("xref\n0 {total_objs}\n").as_bytes());
-    pdf.extend_from_slice(b"0000000000 65535 f \n");
-    for off in &offsets {
-        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {total_objs} /Root 1 0 R /Info 5 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
-        )
-        .as_bytes(),
-    );
-    pdf
+/// Renders a multi-page Unicode Persian/RTL A4 PDF report with embedded `GheychiFa` fonts
+/// and an optional white-label raster logo `(mime, bytes)` in the header banner.
+#[must_use]
+pub fn render_pdf_with_logo(table: &ReportTable, logo: Option<(&str, &[u8])>) -> Vec<u8> {
+    crate::pdf_engine::render_pdf_with_logo(table, logo)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MINIMAL_PNG: [u8; 69] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 224, 47, 203, 3, 0,
+        1, 139, 0, 244, 60, 197, 32, 42, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
 
     fn sample_table() -> ReportTable {
         ReportTable {
@@ -673,9 +471,74 @@ mod tests {
         assert!(xlsx_s.contains("صندوق مرکزی"));
 
         let pdf = render_pdf(&t);
-        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        assert!(pdf.starts_with(b"%PDF-1."));
         let pdf_s = String::from_utf8_lossy(&pdf);
-        assert!(pdf_s.contains("xref\n"));
+        assert!(pdf_s.contains("startxref"));
         assert!(pdf_s.trim_end().ends_with("%%EOF"));
+        assert!(pdf_s.contains("/CIDFontType2"));
+        assert!(pdf_s.contains("/Identity-H"));
+        assert!(pdf_s.contains("/ToUnicode"));
+        assert!(pdf_s.contains("/FontFile2"));
+    }
+
+    #[test]
+    fn persian_pdf_shapes_rtl_ligatures_zwnj_and_bidi_mixed_text() {
+        let salam = crate::pdf_engine::debug_shape_for_test("سلام", false, Some(true));
+        assert_eq!(salam.runs.len(), 1);
+        let run = &salam.runs[0];
+        assert_eq!(run.glyphs.len(), 3);
+        assert!(run.glyphs.iter().all(|g| g.glyph_id.to_u32() != 0));
+        assert!(
+            run.glyphs
+                .windows(2)
+                .all(|w| w[0].text_range.start >= w[1].text_range.end)
+        );
+        assert!(salam.width_pt > 0.0);
+
+        let zwnj = crate::pdf_engine::debug_shape_for_test("می‌خواهم", false, Some(true));
+        assert!(!zwnj.runs.is_empty());
+        assert!(
+            zwnj.runs
+                .iter()
+                .flat_map(|r| &r.glyphs)
+                .all(|g| g.glyph_id.to_u32() != 0)
+        );
+
+        let mixed = crate::pdf_engine::debug_shape_for_test("بانک ملت 10101", false, Some(true));
+        assert_eq!(mixed.runs.len(), 2);
+        assert_eq!(mixed.runs[0].text, "10101");
+        assert_eq!(mixed.runs[1].text, "بانک ملت ");
+        assert!(mixed.runs[0].width_pt > 0.0 && mixed.runs[1].width_pt > 0.0);
+    }
+
+    #[test]
+    fn persian_pdf_embeds_brand_logo_and_paginates_multipage() {
+        let rows: Vec<Vec<String>> = (1..=40)
+            .map(|i| {
+                vec![
+                    format!("101{i:02}"),
+                    format!("حساب بانکی شعبه {i} - پرداخت‌ها"),
+                    format!("{}", i * 125_000),
+                ]
+            })
+            .collect();
+        let table = ReportTable {
+            title: "تراز آزمایشی شرکت نمونه".to_owned(),
+            subtitle: "سال مالی ۱۴۰۵ | گزارش فارسی".to_owned(),
+            headers: vec!["کد".to_owned(), "شرح حساب".to_owned(), "مانده".to_owned()],
+            numeric_columns: vec![false, false, true],
+            rows,
+            summary: vec![("جمع کل".to_owned(), "102500000".to_owned())],
+        };
+
+        let pdf = render_pdf_with_logo(&table, Some(("image/png", &MINIMAL_PNG)));
+        assert!(pdf.starts_with(b"%PDF-1."));
+        let pdf_s = String::from_utf8_lossy(&pdf);
+        assert!(pdf_s.contains("startxref"));
+        assert!(pdf_s.trim_end().ends_with("%%EOF"));
+        assert!(pdf_s.contains("/Subtype /Image"));
+        assert!(pdf_s.contains("/CIDFontType2"));
+        assert!(pdf_s.contains("/ToUnicode"));
+        assert!(pdf_s.contains("/Count 2"));
     }
 }
