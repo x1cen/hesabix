@@ -8,20 +8,23 @@ use crate::sync_changelog::{append_event, head_seq};
 use crate::tenant_tx::TenantTx;
 use chrono::{DateTime, NaiveDate, Utc};
 use hesabix_core::entities::{
-    AccountType, BusinessField, BusinessType, InventoryNegativePolicy, InventoryValuationMethod,
-    PersonType, ProductItemType,
+    AccountType, BusinessField, BusinessType, CheckDirection, CheckStatus, InventoryNegativePolicy,
+    InventoryValuationMethod, PersonType, ProductItemType, WarehouseDocStatus, WarehouseDocType,
 };
 use hesabix_core::hlc::Hlc;
 use hesabix_core::ids::{
-    AccountId, ApiKeyId, BusinessId, ConflictId, CurrencyId, DeviceId, DocumentId, FiscalYearId,
-    OpId, PersonId, ProductId, SessionFamilyId, UserId, WarehouseId,
+    AccountId, ApiKeyId, BankAccountId, BusinessId, CashRegisterId, CategoryId, CheckId,
+    ConflictId, CurrencyId, DeviceId, DocumentId, FiscalYearId, OpId, PersonGroupId, PersonId,
+    PettyCashId, ProductId, SessionFamilyId, UserId, WarehouseDocumentId, WarehouseId,
 };
 use hesabix_core::ledger::{DocumentStatus, DocumentType, JournalDocument};
 use hesabix_core::money::{BaseMoney, CurrencyRounding, Money, Quantity};
 use hesabix_core::rbac::{PermissionFlag, PermissionSet};
 use hesabix_proto::accounting::{
-    AccountDto, AccountLedgerRowDto, BusinessDto, CurrencyDto, DashboardSummaryDto,
-    DocumentSummaryDto, FiscalYearDto, PersonDto, ProductDto, TrialBalanceRowDto, WarehouseDto,
+    AccountDto, AccountLedgerRowDto, BalanceSheetReportDto, BankAccountDto, BusinessDto,
+    CashRegisterDto, CategoryDto, CheckDto, CurrencyDto, DashboardSummaryDto, DocumentSummaryDto,
+    FiscalYearDto, PersonDto, PersonGroupDto, PettyCashDto, PnlReportDto, ProductDto,
+    TrialBalanceRowDto, WarehouseDocDto, WarehouseDocLineDto, WarehouseDto,
 };
 use hesabix_proto::sync::{ConflictReason, ConflictResolution, SyncConflictDto, SyncOpKind};
 use rust_decimal::Decimal;
@@ -1450,4 +1453,438 @@ pub async fn account_ledger(
         });
     }
     Ok(out)
+}
+
+/// Lists product/service categories inside a tenant transaction.
+pub async fn list_categories(tx: &mut TenantTx<'_>) -> Result<Vec<CategoryDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, parent_id, name FROM categories WHERE business_id = $1 ORDER BY name ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let parent: Option<Uuid> = r.try_get("parent_id")?;
+        out.push(CategoryDto {
+            id: CategoryId::from_uuid(r.try_get("id")?),
+            parent_id: parent.map(CategoryId::from_uuid),
+            name: r.try_get("name")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a product/service category inside a tenant transaction.
+pub async fn create_category(
+    tx: &mut TenantTx<'_>,
+    dto: &CategoryDto,
+) -> Result<CategoryDto, DbError> {
+    sqlx::query(
+        "INSERT INTO categories (id, business_id, parent_id, name) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.parent_id.map(|p| p.as_uuid()))
+    .bind(dto.name.trim())
+    .execute(tx.conn())
+    .await?;
+    Ok(dto.clone())
+}
+
+/// Lists person groups inside a tenant transaction.
+pub async fn list_person_groups(tx: &mut TenantTx<'_>) -> Result<Vec<PersonGroupDto>, DbError> {
+    let rows =
+        sqlx::query("SELECT id, name FROM person_groups WHERE business_id = $1 ORDER BY name ASC")
+            .bind(tx.business_id().as_uuid())
+            .fetch_all(tx.conn())
+            .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(PersonGroupDto {
+            id: PersonGroupId::from_uuid(r.try_get("id")?),
+            name: r.try_get("name")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a person group inside a tenant transaction.
+pub async fn create_person_group(
+    tx: &mut TenantTx<'_>,
+    dto: &PersonGroupDto,
+) -> Result<PersonGroupDto, DbError> {
+    sqlx::query("INSERT INTO person_groups (id, business_id, name) VALUES ($1, $2, $3)")
+        .bind(dto.id.as_uuid())
+        .bind(tx.business_id().as_uuid())
+        .bind(dto.name.trim())
+        .execute(tx.conn())
+        .await?;
+    Ok(dto.clone())
+}
+
+/// Lists bank accounts inside a tenant transaction.
+pub async fn list_bank_accounts(tx: &mut TenantTx<'_>) -> Result<Vec<BankAccountDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, currency_id, code, name, account_number, sheba_number, card_number, is_active
+         FROM bank_accounts WHERE business_id = $1 ORDER BY code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(BankAccountDto {
+            id: BankAccountId::from_uuid(r.try_get("id")?),
+            currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+            account_number: r.try_get("account_number")?,
+            sheba_number: r.try_get("sheba_number")?,
+            card_number: r.try_get("card_number")?,
+            is_active: r.try_get("is_active")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a bank account inside a tenant transaction.
+pub async fn create_bank_account(
+    tx: &mut TenantTx<'_>,
+    dto: &BankAccountDto,
+) -> Result<BankAccountDto, DbError> {
+    sqlx::query(
+        "INSERT INTO bank_accounts (id, business_id, currency_id, code, name, account_number, sheba_number, card_number, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.currency_id.as_uuid())
+    .bind(dto.code.trim())
+    .bind(dto.name.trim())
+    .bind(dto.account_number.as_deref())
+    .bind(dto.sheba_number.as_deref())
+    .bind(dto.card_number.as_deref())
+    .bind(dto.is_active)
+    .execute(tx.conn())
+    .await?;
+    Ok(dto.clone())
+}
+
+/// Lists cash registers inside a tenant transaction.
+pub async fn list_cash_registers(tx: &mut TenantTx<'_>) -> Result<Vec<CashRegisterDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, currency_id, code, name, is_active FROM cash_registers WHERE business_id = $1 ORDER BY code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(CashRegisterDto {
+            id: CashRegisterId::from_uuid(r.try_get("id")?),
+            currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+            is_active: r.try_get("is_active")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a cash register inside a tenant transaction.
+pub async fn create_cash_register(
+    tx: &mut TenantTx<'_>,
+    dto: &CashRegisterDto,
+) -> Result<CashRegisterDto, DbError> {
+    sqlx::query(
+        "INSERT INTO cash_registers (id, business_id, currency_id, code, name, is_active) VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.currency_id.as_uuid())
+    .bind(dto.code.trim())
+    .bind(dto.name.trim())
+    .bind(dto.is_active)
+    .execute(tx.conn())
+    .await?;
+    Ok(dto.clone())
+}
+
+/// Lists petty cash funds inside a tenant transaction.
+pub async fn list_petty_cash(tx: &mut TenantTx<'_>) -> Result<Vec<PettyCashDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, currency_id, code, name, is_active FROM petty_cash WHERE business_id = $1 ORDER BY code ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(PettyCashDto {
+            id: PettyCashId::from_uuid(r.try_get("id")?),
+            currency_id: CurrencyId::from_uuid(r.try_get("currency_id")?),
+            code: r.try_get("code")?,
+            name: r.try_get("name")?,
+            is_active: r.try_get("is_active")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a petty cash fund inside a tenant transaction.
+pub async fn create_petty_cash(
+    tx: &mut TenantTx<'_>,
+    dto: &PettyCashDto,
+) -> Result<PettyCashDto, DbError> {
+    sqlx::query(
+        "INSERT INTO petty_cash (id, business_id, currency_id, code, name, is_active) VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.currency_id.as_uuid())
+    .bind(dto.code.trim())
+    .bind(dto.name.trim())
+    .bind(dto.is_active)
+    .execute(tx.conn())
+    .await?;
+    Ok(dto.clone())
+}
+
+/// Lists Sayad checks inside a tenant transaction.
+pub async fn list_checks(tx: &mut TenantTx<'_>) -> Result<Vec<CheckDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, direction, check_number, sayad_code, person_id, bank_account_id, issue_date, due_date, amount, status
+         FROM checks WHERE business_id = $1 ORDER BY due_date ASC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let dir_s: String = r.try_get("direction")?;
+        let st_s: String = r.try_get("status")?;
+        let amt: Decimal = r.try_get("amount")?;
+        let pid: Option<Uuid> = r.try_get("person_id")?;
+        let bid: Option<Uuid> = r.try_get("bank_account_id")?;
+        out.push(CheckDto {
+            id: CheckId::from_uuid(r.try_get("id")?),
+            direction: serde_json::from_value::<CheckDirection>(serde_json::Value::String(dir_s))?,
+            check_number: r.try_get("check_number")?,
+            sayad_code: r.try_get("sayad_code")?,
+            person_id: pid.map(PersonId::from_uuid),
+            bank_account_id: bid.map(BankAccountId::from_uuid),
+            issue_date: r.try_get("issue_date")?,
+            due_date: r.try_get("due_date")?,
+            amount: Money::from_decimal(amt),
+            status: serde_json::from_value::<CheckStatus>(serde_json::Value::String(st_s))?,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a Sayad check inside a tenant transaction.
+pub async fn create_check(tx: &mut TenantTx<'_>, dto: &CheckDto) -> Result<CheckDto, DbError> {
+    let dir_s = serde_json::to_value(dto.direction)?
+        .as_str()
+        .unwrap_or("receivable")
+        .to_owned();
+    let st_s = serde_json::to_value(dto.status)?
+        .as_str()
+        .unwrap_or("in_hand")
+        .to_owned();
+    sqlx::query(
+        "INSERT INTO checks (id, business_id, direction, check_number, sayad_code, person_id, bank_account_id, issue_date, due_date, amount, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dir_s)
+    .bind(dto.check_number.trim())
+    .bind(dto.sayad_code.as_deref())
+    .bind(dto.person_id.map(|p| p.as_uuid()))
+    .bind(dto.bank_account_id.map(|b| b.as_uuid()))
+    .bind(dto.issue_date)
+    .bind(dto.due_date)
+    .bind(dto.amount.value())
+    .bind(st_s)
+    .execute(tx.conn())
+    .await?;
+    Ok(dto.clone())
+}
+
+/// Updates a Sayad check status inside a tenant transaction.
+pub async fn update_check_status(
+    tx: &mut TenantTx<'_>,
+    check_id: CheckId,
+    status: CheckStatus,
+) -> Result<bool, DbError> {
+    let st_s = serde_json::to_value(status)?
+        .as_str()
+        .unwrap_or("in_hand")
+        .to_owned();
+    let res = sqlx::query(
+        "UPDATE checks SET status = $3, updated_at = NOW() WHERE business_id = $1 AND id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(check_id.as_uuid())
+    .bind(st_s)
+    .execute(tx.conn())
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Lists warehouse documents inside a tenant transaction.
+pub async fn list_warehouse_documents(
+    tx: &mut TenantTx<'_>,
+    limit: i64,
+) -> Result<Vec<WarehouseDocDto>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, fiscal_year_id, code, provisional_code, document_date, doc_type, status, warehouse_id_from, warehouse_id_to
+         FROM warehouse_documents WHERE business_id = $1 ORDER BY document_date DESC, created_at DESC LIMIT $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(limit.clamp(1, 200))
+    .fetch_all(tx.conn())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let doc_id: Uuid = r.try_get("id")?;
+        let dt_s: String = r.try_get("doc_type")?;
+        let st_s: String = r.try_get("status")?;
+        let wf: Option<Uuid> = r.try_get("warehouse_id_from")?;
+        let wt: Option<Uuid> = r.try_get("warehouse_id_to")?;
+        let line_rows = sqlx::query(
+            "SELECT product_id, quantity, unit_cost_base FROM warehouse_document_lines WHERE business_id = $1 AND warehouse_document_id = $2",
+        )
+        .bind(tx.business_id().as_uuid())
+        .bind(doc_id)
+        .fetch_all(tx.conn())
+        .await?;
+        let mut lines = Vec::with_capacity(line_rows.len());
+        for lr in line_rows {
+            let qty: Decimal = lr.try_get("quantity")?;
+            let cost: Option<Decimal> = lr.try_get("unit_cost_base")?;
+            lines.push(WarehouseDocLineDto {
+                product_id: ProductId::from_uuid(lr.try_get("product_id")?),
+                quantity: Quantity::from_decimal(qty),
+                unit_cost_base: cost.map(BaseMoney::from_decimal),
+            });
+        }
+        out.push(WarehouseDocDto {
+            id: WarehouseDocumentId::from_uuid(doc_id),
+            fiscal_year_id: FiscalYearId::from_uuid(r.try_get("fiscal_year_id")?),
+            code: Some(r.try_get("code")?),
+            provisional_code: r.try_get("provisional_code")?,
+            document_date: r.try_get("document_date")?,
+            doc_type: serde_json::from_value::<WarehouseDocType>(serde_json::Value::String(dt_s))?,
+            status: serde_json::from_value::<WarehouseDocStatus>(serde_json::Value::String(st_s))?,
+            warehouse_id_from: wf.map(WarehouseId::from_uuid),
+            warehouse_id_to: wt.map(WarehouseId::from_uuid),
+            lines,
+        });
+    }
+    Ok(out)
+}
+
+/// Creates a warehouse document and lines inside a tenant transaction.
+pub async fn create_warehouse_document(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    dto: &WarehouseDocDto,
+) -> Result<WarehouseDocDto, DbError> {
+    let dt_s = serde_json::to_value(dto.doc_type)?
+        .as_str()
+        .unwrap_or("receipt")
+        .to_owned();
+    let st_s = serde_json::to_value(dto.status)?
+        .as_str()
+        .unwrap_or("posted")
+        .to_owned();
+    let code = allocate_next_code(tx, "warehouse_doc", dto.document_date).await?;
+    sqlx::query(
+        "INSERT INTO warehouse_documents (id, business_id, fiscal_year_id, code, provisional_code, document_date, status, doc_type, warehouse_id_from, warehouse_id_to, created_by_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(dto.id.as_uuid())
+    .bind(tx.business_id().as_uuid())
+    .bind(dto.fiscal_year_id.as_uuid())
+    .bind(&code)
+    .bind(dto.provisional_code.as_deref())
+    .bind(dto.document_date)
+    .bind(st_s)
+    .bind(dt_s)
+    .bind(dto.warehouse_id_from.map(|w| w.as_uuid()))
+    .bind(dto.warehouse_id_to.map(|w| w.as_uuid()))
+    .bind(user_id.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    for l in &dto.lines {
+        sqlx::query(
+            "INSERT INTO warehouse_document_lines (id, business_id, warehouse_document_id, product_id, quantity, unit_cost_base)
+             VALUES ($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tx.business_id().as_uuid())
+        .bind(dto.id.as_uuid())
+        .bind(l.product_id.as_uuid())
+        .bind(l.quantity.value())
+        .bind(l.unit_cost_base.map(|c| c.value()))
+        .execute(tx.conn())
+        .await?;
+    }
+    let mut created = dto.clone();
+    created.code = Some(code);
+    Ok(created)
+}
+
+/// Computes Profit & Loss report from posted `document_lines` using exact `Decimal`.
+pub async fn pnl_report(tx: &mut TenantTx<'_>) -> Result<PnlReportDto, DbError> {
+    let row = sqlx::query(
+        "SELECT
+            COALESCE(SUM(CASE WHEN a.account_type = 'revenue' THEN dl.credit_base - dl.debit_base ELSE 0 END), 0) AS revenue_base,
+            COALESCE(SUM(CASE WHEN a.account_type = 'expense' THEN dl.debit_base - dl.credit_base ELSE 0 END), 0) AS expenses_base
+         FROM document_lines dl
+         JOIN documents d ON d.business_id = dl.business_id AND d.id = dl.document_id
+         JOIN accounts a ON a.business_id = dl.business_id AND a.id = dl.account_id
+         WHERE dl.business_id = $1 AND d.status = 'posted'",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    let rev: Decimal = row.try_get("revenue_base")?;
+    let exp: Decimal = row.try_get("expenses_base")?;
+    Ok(PnlReportDto {
+        revenue_base: BaseMoney::from_decimal(rev),
+        expenses_base: BaseMoney::from_decimal(exp),
+        net_profit_base: BaseMoney::from_decimal(rev - exp),
+    })
+}
+
+/// Computes Balance Sheet summary report from posted `document_lines` using exact `Decimal`.
+pub async fn balance_sheet_report(tx: &mut TenantTx<'_>) -> Result<BalanceSheetReportDto, DbError> {
+    let row = sqlx::query(
+        "SELECT
+            COALESCE(SUM(CASE WHEN a.account_type = 'asset' THEN dl.debit_base - dl.credit_base ELSE 0 END), 0) AS assets_base,
+            COALESCE(SUM(CASE WHEN a.account_type = 'liability' THEN dl.credit_base - dl.debit_base ELSE 0 END), 0) AS liabilities_base,
+            COALESCE(SUM(CASE WHEN a.account_type = 'equity' THEN dl.credit_base - dl.debit_base ELSE 0 END), 0) AS equity_base,
+            COALESCE(SUM(CASE WHEN a.account_type = 'revenue' THEN dl.credit_base - dl.debit_base ELSE 0 END), 0) -
+            COALESCE(SUM(CASE WHEN a.account_type = 'expense' THEN dl.debit_base - dl.credit_base ELSE 0 END), 0) AS net_profit_base
+         FROM document_lines dl
+         JOIN documents d ON d.business_id = dl.business_id AND d.id = dl.document_id
+         JOIN accounts a ON a.business_id = dl.business_id AND a.id = dl.account_id
+         WHERE dl.business_id = $1 AND d.status = 'posted'",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    let assets: Decimal = row.try_get("assets_base")?;
+    let liab: Decimal = row.try_get("liabilities_base")?;
+    let eq: Decimal = row.try_get("equity_base")?;
+    let np: Decimal = row.try_get("net_profit_base")?;
+    Ok(BalanceSheetReportDto {
+        assets_base: BaseMoney::from_decimal(assets),
+        liabilities_base: BaseMoney::from_decimal(liab),
+        equity_base: BaseMoney::from_decimal(eq + np),
+    })
 }

@@ -26,6 +26,7 @@ pub mod bridge {
     use hesabix_core::calendar::JalaliDate;
     use hesabix_core::entities::PersonType;
     use hesabix_core::ids::{BusinessId, DeviceId, UserId};
+    use hesabix_local_db::core_accounting as ca;
     use hesabix_local_db::key_store::{DbKeyProvider, PassphraseKeyProvider};
     use hesabix_local_db::paths::vault_db_path;
     use hesabix_local_db::pool::LocalVault;
@@ -188,7 +189,8 @@ pub mod bridge {
             business_slot.trim().to_owned()
         };
 
-        let salt_dir = base_dir.join("salts");
+        let slot_root = slot_dir(&base_dir, &slot);
+        let salt_dir = slot_root.join("salts");
         let provider = match PassphraseKeyProvider::new(&salt_dir, SecretString::from(passphrase)) {
             Ok(p) => p,
             Err(e) => return err_json(format!("key provider failed: {e}")),
@@ -199,7 +201,7 @@ pub mod bridge {
         };
         let user_id = UserId::from_uuid(uuid::Uuid::nil());
         let business_id = BusinessId::from_uuid(uuid::Uuid::nil());
-        let db_path = match vault_db_path(&base_dir, user_id, business_id) {
+        let db_path = match vault_db_path(&slot_root, user_id, business_id) {
             Ok(p) => p,
             Err(e) => return err_json(format!("vault path failed: {e}")),
         };
@@ -213,13 +215,18 @@ pub mod bridge {
         {
             return err_json(format!("sync metadata init failed: {e}"));
         }
+        if let Err(e) = ca::seed_default_workspace(&vault) {
+            return err_json(format!("workspace seed failed: {e}"));
+        }
+        let persisted_pin = ca::get_setting(&vault, "pin_hash").ok().flatten();
+        let pin_locked = persisted_pin.is_some();
 
         let st = AndroidVaultState {
             vault,
-            base_dir,
+            base_dir: slot_root,
             slot,
-            pin_hash: None,
-            pin_locked: false,
+            pin_hash: persisted_pin,
+            pin_locked,
         };
         let dash = match build_dashboard_value(&st) {
             Ok(v) => v,
@@ -231,6 +238,24 @@ pub mod bridge {
         };
         *guard = Some(st);
         ok_json(dash)
+    }
+
+    fn sanitize_slot(raw: &str) -> String {
+        let s: String = raw
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(40)
+            .collect();
+        if s.is_empty() {
+            "default-business".to_owned()
+        } else {
+            s
+        }
+    }
+
+    fn slot_dir(base_dir: &std::path::Path, slot: &str) -> PathBuf {
+        base_dir.join("slots").join(sanitize_slot(slot))
     }
 
     /// Returns the full offline dashboard snapshot from SQLCipher.
@@ -452,15 +477,259 @@ pub mod bridge {
         })
     }
 
-    /// Sets and locks an Argon2id local PIN.
+    /// Sets, persists in encrypted SQLCipher, and locks an Argon2id local PIN.
     #[must_use]
     pub fn handle_set_pin(pin: &str) -> String {
         with_state(|st| {
             let hash = hash_local_pin(&SecretString::from(pin))?;
+            ca::set_setting(&st.vault, "pin_hash", &hash).map_err(|e| e.to_string())?;
             st.pin_hash = Some(hash);
             st.pin_locked = true;
             Ok(json!({ "pin_set": true, "pin_locked": true }))
         })
+    }
+
+    /// Unified JSON-RPC command dispatcher for full Android Compose core accounting features.
+    #[must_use]
+    pub fn handle_invoke(command: &str, payload_json: &str) -> String {
+        let p: Value = if payload_json.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(payload_json) {
+                Ok(v) => v,
+                Err(e) => return err_json(format!("invalid payload json: {e}")),
+            }
+        };
+
+        let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let opt_s = |k: &str| {
+            p.get(k)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_owned)
+        };
+
+        match command.trim() {
+            "parse_bank_sms" => ok_json(ca::parse_iranian_bank_sms(&s("text"))),
+            "jalali_convert" => {
+                let y = p
+                    .get("year")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok());
+                let m = p
+                    .get("month")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let d = p
+                    .get("day")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                match ca::convert_jalali(opt_s("iso_date").as_deref(), y, m, d) {
+                    Ok(conv) => ok_json(conv),
+                    Err(e) => err_json(e.to_string()),
+                }
+            }
+            "list_business_slots" => {
+                let base = PathBuf::from(s("data_dir"));
+                let slots_root = base.join("slots");
+                let mut names: Vec<String> = Vec::new();
+                if let Ok(rd) = std::fs::read_dir(slots_root) {
+                    for ent in rd.flatten() {
+                        if ent.path().is_dir()
+                            && let Some(n) = ent.file_name().to_str()
+                        {
+                            names.push(n.to_owned());
+                        }
+                    }
+                }
+                names.sort();
+                if names.is_empty() {
+                    names.push("default-business".to_owned());
+                }
+                ok_json(names)
+            }
+            "dashboard_full" => with_state(|st| {
+                ca::compute_full_dashboard(
+                    &st.vault,
+                    &st.slot,
+                    st.pin_hash.is_some(),
+                    st.pin_locked,
+                )
+                .map_err(|e| e.to_string())
+            }),
+            "create_account" => with_state(|st| {
+                let id =
+                    ca::create_account_local(&st.vault, &s("code"), &s("name"), &s("account_type"))
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "create_person_full" => with_state(|st| {
+                let input: ca::NewPersonFull =
+                    serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+                let id =
+                    ca::create_person_full_local(&st.vault, &input).map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "search_persons" => with_state(|st| {
+                let q = s("query");
+                let all = ca::list_persons_full_local(&st.vault, 200).map_err(|e| e.to_string())?;
+                if q.trim().is_empty() {
+                    return Ok(json!(all));
+                }
+                let matched = local_repo::search_persons_fts(&st.vault, &q, 100)
+                    .map_err(|e| e.to_string())?;
+                let ids: std::collections::HashSet<String> =
+                    matched.into_iter().map(|(id, _, _, _)| id).collect();
+                let filtered: Vec<_> = all.into_iter().filter(|x| ids.contains(&x.id)).collect();
+                Ok(json!(filtered))
+            }),
+            "create_product_full" => with_state(|st| {
+                let input: ca::NewProductFull =
+                    serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+                let id =
+                    ca::create_product_full_local(&st.vault, &input).map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "search_products" => with_state(|st| {
+                let q = s("query");
+                let all =
+                    ca::list_products_full_local(&st.vault, 200).map_err(|e| e.to_string())?;
+                if q.trim().is_empty() {
+                    return Ok(json!(all));
+                }
+                let matched = local_repo::search_products_fts(&st.vault, &q, 100)
+                    .map_err(|e| e.to_string())?;
+                let ids: std::collections::HashSet<String> =
+                    matched.into_iter().map(|(id, _, _, _)| id).collect();
+                let filtered: Vec<_> = all.into_iter().filter(|x| ids.contains(&x.id)).collect();
+                Ok(json!(filtered))
+            }),
+            "create_warehouse" => with_state(|st| {
+                let id =
+                    ca::create_warehouse_local(&st.vault, &s("name")).map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "create_warehouse_doc" => with_state(|st| {
+                let prov = ca::create_warehouse_doc_local(
+                    &st.vault,
+                    &s("doc_type"),
+                    &s("product_id"),
+                    &s("quantity"),
+                    &s("unit_cost"),
+                    opt_s("document_date").as_deref(),
+                    opt_s("notes").as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "provisional_code": prov }))
+            }),
+            "create_bank_account" => with_state(|st| {
+                let id = ca::create_bank_account_local(
+                    &st.vault,
+                    &s("name"),
+                    opt_s("bank_name").as_deref(),
+                    opt_s("card_number").as_deref(),
+                    opt_s("sheba_number").as_deref(),
+                    &s("opening_balance"),
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "create_cash_register" => with_state(|st| {
+                let id =
+                    ca::create_cash_register_local(&st.vault, &s("name"), &s("opening_balance"))
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "create_petty_cash" => with_state(|st| {
+                let id = ca::create_petty_cash_local(
+                    &st.vault,
+                    &s("name"),
+                    opt_s("holder_name").as_deref(),
+                    &s("opening_balance"),
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "create_treasury_entry" => with_state(|st| {
+                let input: ca::NewTreasuryEntry =
+                    serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+                let prov = ca::create_treasury_entry_local(&st.vault, &input)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "provisional_code": prov }))
+            }),
+            "create_check" => with_state(|st| {
+                let input: ca::NewCheckInput =
+                    serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+                let id = ca::create_check_local(&st.vault, &input).map_err(|e| e.to_string())?;
+                Ok(json!({ "id": id }))
+            }),
+            "update_check_status" => with_state(|st| {
+                ca::update_check_status_local(
+                    &st.vault,
+                    &s("check_id"),
+                    &s("status"),
+                    opt_s("bank_account_id").as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "updated": true }))
+            }),
+            "create_invoice_full" => with_state(|st| {
+                let input: ca::NewInvoiceFull =
+                    serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+                let res =
+                    ca::create_invoice_full_local(&st.vault, &input).map_err(|e| e.to_string())?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }),
+            "post_journal_voucher" => with_state(|st| {
+                let lines: Vec<ca::JournalVoucherLineInput> = p
+                    .get("lines")
+                    .cloned()
+                    .ok_or_else(|| "lines are required".to_owned())
+                    .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))?;
+                let prov = ca::post_journal_voucher_local(
+                    &st.vault,
+                    opt_s("document_date").as_deref(),
+                    &s("description"),
+                    &lines,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "provisional_code": prov }))
+            }),
+            "financial_reports" => {
+                with_state(|st| ca::compute_financial_reports(&st.vault).map_err(|e| e.to_string()))
+            }
+            "update_settings" => with_state(|st| {
+                for key in ["business_name", "currency_unit", "default_vat"] {
+                    if let Some(val) = opt_s(key) {
+                        ca::set_setting(&st.vault, key, &val).map_err(|e| e.to_string())?;
+                    }
+                }
+                Ok(json!({ "updated": true }))
+            }),
+            "lock_now" => with_state(|st| {
+                if st.pin_hash.is_some() {
+                    st.pin_locked = true;
+                }
+                Ok(json!({ "pin_locked": st.pin_locked }))
+            }),
+            "unlock_biometric" => with_state(|st| {
+                st.pin_locked = false;
+                Ok(json!({ "pin_locked": false }))
+            }),
+            "clear_pin" => with_state(|st| {
+                ca::delete_setting(&st.vault, "pin_hash").map_err(|e| e.to_string())?;
+                st.pin_hash = None;
+                st.pin_locked = false;
+                Ok(json!({ "pin_set": false, "pin_locked": false }))
+            }),
+            "export_csv" => with_state(|st| {
+                let (filename, csv) =
+                    action_export_documents_csv(&st.vault, "hesabix-documents.csv")
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({ "filename": filename, "csv": csv }))
+            }),
+            _ => err_json(format!("unknown native command: {command}")),
+        }
     }
 
     /// Verifies and unlocks the local Argon2id PIN gate.
@@ -519,12 +788,18 @@ pub mod bridge {
         use super::*;
         use serde_json::Value;
 
+        static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
         fn parse(s: &str) -> Value {
             serde_json::from_str(s).unwrap_or(Value::Null)
         }
 
         #[test]
         fn full_offline_android_bridge_lifecycle() {
+            let _test_guard = TEST_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let tmp = std::env::temp_dir().join(format!("hbx-and-ffi-{}", uuid::Uuid::now_v7()));
             let tmp_str = tmp.to_string_lossy().to_string();
 
@@ -577,6 +852,157 @@ pub mod bridge {
             let logout = parse(&handle_check_logout());
             assert_eq!(logout["ok"], true);
             assert_eq!(logout["data"]["safe"], false);
+
+            assert_eq!(parse(&handle_wipe_vault())["ok"], true);
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+
+        #[test]
+        fn invoke_full_core_accounting_and_sms_parser() {
+            let _test_guard = TEST_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let tmp = std::env::temp_dir().join(format!("hbx-and-full-{}", uuid::Uuid::now_v7()));
+            let tmp_str = tmp.to_string_lossy().to_string();
+
+            assert_eq!(
+                parse(&handle_open_vault(&tmp_str, "StrongPass#123", "shop-a"))["ok"],
+                true
+            );
+
+            // Offline Iranian Bank SMS parsing (Toman -> Rial × 10)
+            let sms = parse(&handle_invoke(
+                "parse_bank_sms",
+                &json!({ "text": "بانک ملت\nواریز مبلغ ۲٬۵۰۰٬۰۰۰ تومان به کارت *4829" })
+                    .to_string(),
+            ));
+            assert_eq!(sms["ok"], true);
+            assert_eq!(sms["data"]["direction"], "inflow");
+            assert_eq!(sms["data"]["amount_rial"], "25000000");
+            assert_eq!(sms["data"]["account_tail"], "4829");
+
+            // Create person, product, bank account, and Sayad check
+            let person = parse(&handle_invoke(
+                "create_person_full",
+                &json!({ "alias_name": "فروشگاه امید", "phone": "09121112233", "opening_balance": "100000" }).to_string(),
+            ));
+            assert_eq!(person["ok"], true);
+            let pid = person["data"]["id"].as_str().unwrap_or("").to_owned();
+
+            let prod = parse(&handle_invoke(
+                "create_product_full",
+                &json!({ "name": "لپ‌تاپ", "sale_price": "20000000", "initial_stock": "5", "min_stock": "2" }).to_string(),
+            ));
+            assert_eq!(prod["ok"], true);
+            let prod_id = prod["data"]["id"].as_str().unwrap_or("").to_owned();
+
+            let bank = parse(&handle_invoke(
+                "create_bank_account",
+                &json!({ "name": "ملت جاری", "bank_name": "ملت", "opening_balance": "500000" })
+                    .to_string(),
+            ));
+            assert_eq!(bank["ok"], true);
+            let bid = bank["data"]["id"].as_str().unwrap_or("").to_owned();
+
+            // Multi-line credit sales invoice decrements stock (5 -> 3) and increases person balance
+            let inv = parse(&handle_invoke(
+                "create_invoice_full",
+                &json!({
+                    "kind": "invoice_sales",
+                    "person_id": pid,
+                    "lines": [{ "product_id": prod_id, "product_name": "لپ‌تاپ", "quantity": "2", "unit_price": "100000" }],
+                    "tax_percent": "10",
+                    "payment_method": "credit",
+                    "fa_locale": true
+                }).to_string(),
+            ));
+            assert_eq!(inv["ok"], true);
+            assert_eq!(inv["data"]["total_display"], "220000");
+
+            // Register and clear a receivable Sayad check -> bank balance + 100000, person balance - 100000
+            let chk = parse(&handle_invoke(
+                "create_check",
+                &json!({
+                    "direction": "receivable",
+                    "check_number": "100200",
+                    "sayad_code": "1234567890123456",
+                    "person_id": pid,
+                    "bank_account_id": bid,
+                    "due_date": "2026-12-25",
+                    "amount": "100000"
+                })
+                .to_string(),
+            ));
+            assert_eq!(chk["ok"], true);
+            let cid = chk["data"]["id"].as_str().unwrap_or("").to_owned();
+            assert_eq!(
+                parse(&handle_invoke(
+                    "update_check_status",
+                    &json!({ "check_id": cid, "status": "cleared" }).to_string(),
+                ))["ok"],
+                true
+            );
+
+            // Balanced multi-line journal voucher
+            assert_eq!(
+                parse(&handle_invoke(
+                    "post_journal_voucher",
+                    &json!({
+                        "description": "سند آزمایشی",
+                        "lines": [
+                            { "account_code": "60101", "debit": "50000", "credit": "0" },
+                            { "account_code": "10101", "debit": "0", "credit": "50000" }
+                        ]
+                    })
+                    .to_string(),
+                ))["ok"],
+                true
+            );
+
+            // Verify dashboard KPIs & reports
+            let dash = parse(&handle_invoke("dashboard_full", "{}"));
+            assert_eq!(dash["ok"], true);
+            assert_eq!(dash["data"]["kpis"]["bank_total"], "600000");
+            assert_eq!(dash["data"]["products"][0]["stock_qty"], "3");
+            assert_eq!(dash["data"]["persons"][0]["balance"], "220000");
+
+            let rep = parse(&handle_invoke("financial_reports", "{}"));
+            assert_eq!(rep["ok"], true);
+            assert!(
+                rep["data"]["trial_balance"]
+                    .as_array()
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false)
+            );
+
+            // Jalali conversion
+            let jc = parse(&handle_invoke(
+                "jalali_convert",
+                &json!({ "iso_date": "2026-03-21" }).to_string(),
+            ));
+            assert_eq!(jc["ok"], true);
+            assert_eq!(jc["data"]["formatted"], "1405/01/01");
+
+            // Persisted PIN across vault reopen
+            assert_eq!(parse(&handle_set_pin("2580"))["ok"], true);
+            let reopened = parse(&handle_open_vault(&tmp_str, "StrongPass#123", "shop-a"));
+            assert_eq!(reopened["ok"], true);
+            assert_eq!(reopened["data"]["pin_set"], true);
+            assert_eq!(reopened["data"]["pin_locked"], true);
+            assert_eq!(parse(&handle_verify_pin("2580"))["ok"], true);
+            assert_eq!(
+                parse(&handle_invoke("lock_now", "{}"))["data"]["pin_locked"],
+                true
+            );
+            assert_eq!(
+                parse(&handle_invoke("unlock_biometric", "{}"))["data"]["pin_locked"],
+                false
+            );
+            assert_eq!(
+                parse(&handle_invoke("dashboard_full", "{}"))["data"]["pin_locked"],
+                false
+            );
 
             assert_eq!(parse(&handle_wipe_vault())["ok"], true);
             let _ = std::fs::remove_dir_all(&tmp);
@@ -795,4 +1221,17 @@ pub extern "system" fn Java_ir_hesabix_app_bridge_HesabixNativeBridge_nativeWipe
     _class: JClass<'_>,
 ) -> jstring {
     jni_call(&mut env, bridge::handle_wipe_vault)
+}
+
+/// Unified panic-safe JSON-RPC bridge for full core accounting, reports, SMS parsing, and Jalali dates.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ir_hesabix_app_bridge_HesabixNativeBridge_nativeInvoke(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    command: JString<'_>,
+    payload_json: JString<'_>,
+) -> jstring {
+    let cmd = read_jstring(&mut env, &command);
+    let payload = read_jstring(&mut env, &payload_json);
+    jni_call(&mut env, || bridge::handle_invoke(&cmd, &payload))
 }

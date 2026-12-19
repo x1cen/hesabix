@@ -1,0 +1,1042 @@
+package ir.hesabix.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ir.hesabix.app.bridge.BridgeResult
+import ir.hesabix.app.bridge.FinancialReportsSnapshot
+import ir.hesabix.app.bridge.FullDashboard
+import ir.hesabix.app.bridge.HesabixNativeBridge
+import ir.hesabix.app.ui.components.EmptyStateView
+import ir.hesabix.app.ui.components.MetricTile
+import ir.hesabix.app.ui.components.SectionHeader
+import ir.hesabix.app.ui.components.StatusPill
+import ir.hesabix.app.ui.theme.LocalHesabixColors
+import ir.hesabix.app.util.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+
+@Composable
+fun HubReportsScreen(
+    isPersian: Boolean,
+    isToman: Boolean,
+    darkTheme: Boolean,
+    canBiometric: Boolean,
+    dashboard: FullDashboard,
+    vaultBaseDir: String,
+    initialSection: String = "hub",
+    onSectionConsumed: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleLang: () -> Unit,
+    onToggleUnit: () -> Unit,
+    onRefresh: () -> Unit,
+    onMessage: (String) -> Unit,
+    onLoggedOut: () -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    var section by remember { mutableStateOf(initialSection) }
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+
+    LaunchedEffect(initialSection) {
+        if (initialSection != "hub") {
+            section = initialSection
+            onSectionConsumed()
+        }
+    }
+
+    if (section == "hub") {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "hub_banner") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Business, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(dashboard.businessName, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${t("فضای کاری", "Slot")}: ${dashboard.businessSlot} • ${Formatters.toPersianDigits(dashboard.jalaliToday)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.textMuted,
+                            )
+                        }
+                        StatusPill(
+                            label = if (dashboard.pinSet) t("PIN فعال", "PIN On") else t("بدون PIN", "No PIN"),
+                            containerColor = if (dashboard.pinSet) sem.positiveContainer else sem.warningContainer,
+                            contentColor = if (dashboard.pinSet) sem.positive else sem.warning,
+                        )
+                    }
+                }
+            }
+
+            item(key = "sec_finance") { SectionHeader(t("امور مالی و حسابداری", "Accounting & Reports")) }
+            item(key = "tile_reports") {
+                HubMenuRow(
+                    icon = Icons.Rounded.Assessment,
+                    tint = sem.positive,
+                    container = sem.positiveContainer,
+                    title = t("گزارش‌های مالی جامع", "Financial Reports"),
+                    subtitle = t("سود و زیان، تراز آزمایشی، ترازنامه، بدهکاران/بستانکاران و خروجی CSV", "P&L, Trial Balance, Balance Sheet, AR/AP & CSV export"),
+                    onClick = { section = "reports" },
+                )
+            }
+            item(key = "tile_journal") {
+                HubMenuRow(
+                    icon = Icons.Rounded.MenuBook,
+                    tint = sem.info,
+                    container = sem.infoContainer,
+                    title = t("اسناد دستی و کدینگ حساب‌ها", "Manual Journal & CoA"),
+                    subtitle = t("ثبت سند دوبل چندردیفه و افزودن حساب جدید به درخت حساب‌ها", "Double-entry multi-line vouchers & Chart of Accounts"),
+                    onClick = { section = "journal" },
+                )
+            }
+
+            item(key = "sec_system") { SectionHeader(t("همگام‌سازی، امنیت و تنظیمات", "Sync, Security & Settings")) }
+            item(key = "tile_sync") {
+                HubMenuRow(
+                    icon = Icons.Rounded.CloudSync,
+                    tint = MaterialTheme.colorScheme.primary,
+                    container = MaterialTheme.colorScheme.primaryContainer,
+                    title = t("همگام‌سازی و رفع تعارض‌ها", "Server Sync & Conflicts"),
+                    subtitle = t(
+                        "${Formatters.toPersianDigits(dashboard.pendingOps.toString())} عملیات در صف • ${Formatters.toPersianDigits(dashboard.openConflicts.toString())} تعارض باز",
+                        "${dashboard.pendingOps} queued ops • ${dashboard.openConflicts} open conflicts",
+                    ),
+                    onClick = { section = "sync" },
+                )
+            }
+            item(key = "tile_settings") {
+                HubMenuRow(
+                    icon = Icons.Rounded.Settings,
+                    tint = sem.warning,
+                    container = sem.warningContainer,
+                    title = t("تنظیمات، رمز PIN و فضای کاری", "Settings, PIN & Workspaces"),
+                    subtitle = t("واحد پول، نرخ مالیات پیش‌فرض، تم تاریک/روشن، زبان و خروج امن", "Currency unit, default VAT, theme, language & safe logout"),
+                    onClick = { section = "settings" },
+                )
+            }
+
+            item(key = "sec_roadmap") { SectionHeader(t("شفافیت پوشش قابلیت‌ها", "Feature Parity Audit")) }
+            item(key = "tile_parity") {
+                HubMenuRow(
+                    icon = Icons.Rounded.AccountTree,
+                    tint = sem.info,
+                    container = sem.infoContainer,
+                    title = t("نقشه کامل ۱۷۳ روتر حسابیکس", "Complete 173-Router Parity Map"),
+                    subtitle = t("وضعیت شفاف هسته Wave 1 در برابر افزونه‌های Waves 3–6", "Honest status of Wave 1 Core vs Waves 3–6 plugin modules"),
+                    onClick = { section = "parity" },
+                )
+            }
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(onClick = { section = "hub" }) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = t("بازگشت", "Back"))
+            }
+            val heading = when (section) {
+                "reports" -> t("گزارش‌های مالی", "Financial Reports")
+                "journal" -> t("سند دستی و کدینگ حساب‌ها", "Journal & CoA")
+                "sync" -> t("همگام‌سازی و تعارض‌ها", "Sync & Conflicts")
+                "settings" -> t("تنظیمات و امنیت", "Settings & Security")
+                else -> t("ممیزی پوشش ۱۷۳ روتر", "173-Router Parity Map")
+            }
+            Text(heading, style = MaterialTheme.typography.titleMedium)
+        }
+        HorizontalDivider(color = sem.cardBorder)
+
+        when (section) {
+            "reports" -> ReportsSubScreen(isPersian, isToman, onMessage)
+            "journal" -> JournalSubScreen(isPersian, isToman, dashboard, onRefresh, onMessage)
+            "sync" -> SyncSubScreen(isPersian, dashboard, onRefresh, onMessage)
+            "settings" -> SettingsSubScreen(
+                isPersian = isPersian,
+                isToman = isToman,
+                darkTheme = darkTheme,
+                canBiometric = canBiometric,
+                dashboard = dashboard,
+                vaultBaseDir = vaultBaseDir,
+                onToggleTheme = onToggleTheme,
+                onToggleLang = onToggleLang,
+                onToggleUnit = onToggleUnit,
+                onRefresh = onRefresh,
+                onMessage = onMessage,
+                onLoggedOut = onLoggedOut,
+            )
+            else -> ParityRoadmapSubScreen(isPersian)
+        }
+    }
+}
+
+@Composable
+private fun HubMenuRow(
+    icon: ImageVector,
+    tint: Color,
+    container: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, sem.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(container),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = sem.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportsSubScreen(
+    isPersian: Boolean,
+    isToman: Boolean,
+    onMessage: (String) -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+    var snapshot by remember { mutableStateOf<FinancialReportsSnapshot?>(null) }
+
+    LaunchedEffect(Unit) {
+        val res = withContext(Dispatchers.IO) { HesabixNativeBridge.financialReports() }
+        if (res is BridgeResult.Ok) snapshot = res.data else if (res is BridgeResult.Err) onMessage(res.message)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "export_btn") {
+            Button(
+                onClick = {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { HesabixNativeBridge.exportCsv() }
+                        when (res) {
+                            is BridgeResult.Ok -> Formatters.shareText(context, res.data.first, res.data.second)
+                            is BridgeResult.Err -> onMessage(res.message)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(t("خروجی و اشتراک‌گذاری CSV (ایمن در اکسل)", "Export Formula-Safe CSV"))
+            }
+        }
+
+        val rep = snapshot
+        if (rep == null) {
+            item { Text(t("در حال محاسبه گزارش‌ها…", "Computing reports…"), color = sem.textMuted) }
+        } else {
+            item(key = "pnl") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(t("سود و زیان", "Profit & Loss"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(t("درآمد", "Revenue"), Formatters.formatMoney(rep.revenue, isToman, isPersian), sem.positive, Icons.Rounded.Assessment, Modifier.weight(1f))
+                        MetricTile(t("هزینه", "Expenses"), Formatters.formatMoney(rep.expenses, isToman, isPersian), sem.negative, Icons.Rounded.Assessment, Modifier.weight(1f))
+                    }
+                    MetricTile(t("سود خالص", "Net Profit"), Formatters.formatMoney(rep.netProfit, isToman, isPersian), MaterialTheme.colorScheme.primary, Icons.Rounded.VerifiedUser, Modifier.fillMaxWidth())
+                }
+            }
+            item(key = "bs") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(t("ترازنامه", "Balance Sheet"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(t("دارایی‌ها", "Assets"), Formatters.formatMoney(rep.assets, isToman, isPersian), sem.info, Icons.Rounded.AccountTree, Modifier.weight(1f))
+                        MetricTile(t("بدهی‌ها", "Liabilities"), Formatters.formatMoney(rep.liabilities, isToman, isPersian), sem.warning, Icons.Rounded.AccountTree, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(t("حقوق صاحبان سهام", "Equity"), Formatters.formatMoney(rep.equity, isToman, isPersian), sem.positive, Icons.Rounded.AccountTree, Modifier.weight(1f))
+                        MetricTile(t("ارزش موجودی انبار", "Inventory Value"), Formatters.formatMoney(rep.inventoryValue, isToman, isPersian), MaterialTheme.colorScheme.primary, Icons.Rounded.Tune, Modifier.weight(1f))
+                    }
+                }
+            }
+            item(key = "tb_header") { SectionHeader(t("تراز آزمایشی حساب‌ها", "Trial Balance")) }
+            items(rep.trialBalance, key = { it.accountCode }) { row ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, sem.cardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${row.accountCode} • ${row.accountName}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${t("بد", "Dr")}: ${Formatters.formatMoney(row.debit, isToman, isPersian, false)}  |  ${t("بس", "Cr")}: ${Formatters.formatMoney(row.credit, isToman, isPersian, false)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.textMuted,
+                            )
+                        }
+                        Text(Formatters.formatMoney(row.net, isToman, isPersian), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (rep.debtors.isNotEmpty()) {
+                item(key = "debtors_header") { SectionHeader(t("بدهکاران (طلب‌های ما)", "Debtors (Receivables)")) }
+                items(rep.debtors, key = { "dr-${it.id}" }) { p ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(p.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(Formatters.formatMoney(p.amount, isToman, isPersian), style = MaterialTheme.typography.titleSmall, color = sem.positive)
+                        }
+                    }
+                }
+            }
+            if (rep.creditors.isNotEmpty()) {
+                item(key = "creditors_header") { SectionHeader(t("بستانکاران (بدهی‌های ما)", "Creditors (Payables)")) }
+                items(rep.creditors, key = { "cr-${it.id}" }) { p ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, sem.cardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(p.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(Formatters.formatMoney(p.amount, isToman, isPersian), style = MaterialTheme.typography.titleSmall, color = sem.negative)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class JournalDraftRow(
+    val id: Long,
+    val accountCode: String,
+    val debit: String,
+    val credit: String,
+)
+
+@Composable
+private fun JournalSubScreen(
+    isPersian: Boolean,
+    isToman: Boolean,
+    dashboard: FullDashboard,
+    onRefresh: () -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    val scope = rememberCoroutineScope()
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+    val unitLabel = if (isToman) t("تومان", "IRT") else t("ریال", "IRR")
+
+    var desc by remember { mutableStateOf("") }
+    val draftLines = remember {
+        mutableStateListOf(
+            JournalDraftRow(1L, dashboard.accounts.firstOrNull()?.code ?: "10101", "", ""),
+            JournalDraftRow(2L, dashboard.accounts.getOrNull(1)?.code ?: "40101", "", ""),
+        )
+    }
+
+    var newAccCode by remember { mutableStateOf("") }
+    var newAccName by remember { mutableStateOf("") }
+    var newAccType by remember { mutableStateOf("expense") }
+
+    val totalDr = draftLines.fold(BigDecimal.ZERO) { a, l -> a + Formatters.parseBigDecimalOrZero(Formatters.toRialAmount(l.debit, isToman)) }
+    val totalCr = draftLines.fold(BigDecimal.ZERO) { a, l -> a + Formatters.parseBigDecimalOrZero(Formatters.toRialAmount(l.credit, isToman)) }
+    val isBalanced = totalDr > BigDecimal.ZERO && totalDr.compareTo(totalCr) == 0
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "jv_header") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, sem.cardBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(t("ثبت سند حسابداری دوبل", "Post Balanced Journal Voucher"), style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text(t("شرح سند", "Voucher Description")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    draftLines.forEachIndexed { idx, row ->
+                        Surface(shape = RoundedCornerShape(12.dp), color = sem.cardElevated, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text("${t("ردیف", "Line")} ${idx + 1}", style = MaterialTheme.typography.labelSmall)
+                                    if (draftLines.size > 2) {
+                                        IconButton(onClick = { draftLines.removeAt(idx) }, modifier = Modifier.size(26.dp)) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = sem.negative, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(dashboard.accounts.take(16), key = { "${row.id}-${it.code}" }) { a ->
+                                        FilterChip(
+                                            selected = row.accountCode == a.code,
+                                            onClick = { draftLines[idx] = row.copy(accountCode = a.code) },
+                                            label = { Text("${a.code} ${a.name}", maxLines = 1) },
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = row.debit,
+                                        onValueChange = { draftLines[idx] = row.copy(debit = it) },
+                                        label = { Text(t("بدهکار ($unitLabel)", "Debit")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = row.credit,
+                                        onValueChange = { draftLines[idx] = row.copy(credit = it) },
+                                        label = { Text(t("بستانکار ($unitLabel)", "Credit")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { draftLines.add(JournalDraftRow(System.nanoTime(), dashboard.accounts.firstOrNull()?.code ?: "10101", "", "")) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(t("افزودن ردیف", "Add Line"))
+                    }
+
+                    StatusPill(
+                        label = if (isBalanced) {
+                            t("تراز است ✓ (${Formatters.formatMoney(totalDr.toPlainString(), isToman, isPersian)})", "Balanced ✓")
+                        } else {
+                            t("اختلاف تراز: ${Formatters.formatMoney((totalDr - totalCr).abs().toPlainString(), isToman, isPersian)}", "Unbalanced Δ ${Formatters.formatMoney((totalDr - totalCr).abs().toPlainString(), isToman, isPersian)}")
+                        },
+                        containerColor = if (isBalanced) sem.positiveContainer else sem.negativeContainer,
+                        contentColor = if (isBalanced) sem.positive else sem.negative,
+                    )
+
+                    Button(
+                        onClick = {
+                            val triples = draftLines.map {
+                                Triple(
+                                    it.accountCode,
+                                    Formatters.toRialAmount(it.debit, isToman),
+                                    Formatters.toRialAmount(it.credit, isToman),
+                                )
+                            }
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.postJournalVoucher(dashboard.isoToday, desc.trim(), triples)
+                                }
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        desc = ""
+                                        draftLines.clear()
+                                        draftLines.add(JournalDraftRow(System.nanoTime(), dashboard.accounts.firstOrNull()?.code ?: "10101", "", ""))
+                                        draftLines.add(JournalDraftRow(System.nanoTime() + 1, dashboard.accounts.getOrNull(1)?.code ?: "40101", "", ""))
+                                        onMessage(t("سند حسابداری ثبت شد (${res.data})", "Voucher posted (${res.data})"))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = isBalanced,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Text(t("ثبت سند دوبل", "Post Voucher"))
+                    }
+                }
+            }
+        }
+
+        item(key = "add_acct") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, sem.cardBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(t("افزودن حساب جدید به کدینگ", "Add Account to CoA"), style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = newAccCode, onValueChange = { newAccCode = it }, label = { Text(t("کد", "Code")) }, singleLine = true, modifier = Modifier.weight(0.7f))
+                        OutlinedTextField(value = newAccName, onValueChange = { newAccName = it }, label = { Text(t("نام حساب", "Name")) }, singleLine = true, modifier = Modifier.weight(1.3f))
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "asset" to t("دارایی", "Asset"),
+                            "liability" to t("بدهی", "Liability"),
+                            "equity" to t("سرمایه", "Equity"),
+                            "revenue" to t("درآمد", "Revenue"),
+                            "expense" to t("هزینه", "Expense"),
+                        ).forEach { (tp, label) ->
+                            item { FilterChip(selected = newAccType == tp, onClick = { newAccType = tp }, label = { Text(label) }) }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.createAccount(newAccCode.trim(), newAccName.trim(), newAccType)
+                                }
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        newAccCode = ""
+                                        newAccName = ""
+                                        onMessage(t("حساب جدید ایجاد شد.", "Account created."))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = newAccCode.isNotBlank() && newAccName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(t("ایجاد حساب", "Create Account"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncSubScreen(
+    isPersian: Boolean,
+    dashboard: FullDashboard,
+    onRefresh: () -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+    var serverUrl by remember { mutableStateOf("") }
+    var bearerToken by remember { mutableStateOf("") }
+    var syncing by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "sync_form") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, sem.cardBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(t("اتصال به سرور حسابیکس", "Connect to Hesabix Server"), style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text(t("آدرس سرور (https://...)", "Server URL (https://...)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bearerToken, onValueChange = { bearerToken = it }, label = { Text(t("توکن دسترسی (در حافظه)", "Bearer Token (in-memory only)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            syncing = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { HesabixNativeBridge.triggerSync(serverUrl.trim(), bearerToken.trim()) }
+                                syncing = false
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        onMessage(t("همگام‌سازی انجام شد: ${res.data.pushedOk} ارسال، ${res.data.pulled} دریافت، ${res.data.conflicted} تعارض", "Synced: ${res.data.pushedOk} pushed, ${res.data.pulled} pulled, ${res.data.conflicted} conflicts"))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = !syncing && serverUrl.isNotBlank() && bearerToken.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (syncing) t("در حال همگام‌سازی…", "Syncing…") else t("همگام‌سازی الان", "Sync Now"))
+                    }
+                    Text(
+                        t("توکن فقط در حافظه نگهداری می‌شود و هیچ‌گاه در دیسک ذخیره نمی‌شود.", "Bearer token stays strictly in memory and is never persisted."),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = sem.textMuted,
+                    )
+                }
+            }
+        }
+
+        item(key = "conflicts_header") { SectionHeader(t("صف تعارض‌های همگام‌سازی", "Sync Conflicts")) }
+        if (dashboard.conflicts.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = t("تعارض بازی وجود ندارد", "Zero open conflicts"),
+                    subtitle = t("تمامی اسناد شما با سرور یا خزانه محلی هماهنگ هستند.", "All local records are clean."),
+                )
+            }
+        } else {
+            items(dashboard.conflicts, key = { it.id }) { c ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, sem.negative.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${c.entityType} • ${c.reason}", style = MaterialTheme.typography.titleSmall, color = sem.negative)
+                        Text(c.message, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("accept_server" to t("پذیرش سرور", "Accept Server"), "rebase_and_resubmit" to t("بازارسال", "Rebase"), "export_payload" to t("خروجی", "Export")).forEach { (strategy, label) ->
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) { HesabixNativeBridge.resolveConflict(c.id, strategy) }
+                                            when (res) {
+                                                is BridgeResult.Ok -> {
+                                                    if (strategy == "export_payload") {
+                                                        Formatters.shareText(context, "Conflict Payload", res.data)
+                                                    } else {
+                                                        onMessage(t("تعارض برطرف شد.", "Conflict resolved."))
+                                                    }
+                                                    onRefresh()
+                                                }
+                                                is BridgeResult.Err -> onMessage(res.message)
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSubScreen(
+    isPersian: Boolean,
+    isToman: Boolean,
+    darkTheme: Boolean,
+    canBiometric: Boolean,
+    dashboard: FullDashboard,
+    vaultBaseDir: String,
+    onToggleTheme: () -> Unit,
+    onToggleLang: () -> Unit,
+    onToggleUnit: () -> Unit,
+    onRefresh: () -> Unit,
+    onMessage: (String) -> Unit,
+    onLoggedOut: () -> Unit,
+) {
+    val sem = LocalHesabixColors.current
+    val scope = rememberCoroutineScope()
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+
+    var bName by remember(dashboard.businessName) { mutableStateOf(dashboard.businessName) }
+    var defVat by remember(dashboard.defaultVat) { mutableStateOf(dashboard.defaultVat) }
+    var newPin by remember { mutableStateOf("") }
+    var slots by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showWipeWarning by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(vaultBaseDir) {
+        val res = withContext(Dispatchers.IO) { HesabixNativeBridge.listBusinessSlots(vaultBaseDir) }
+        if (res is BridgeResult.Ok) slots = res.data
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "biz_settings") {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, sem.cardBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(t("تنظیمات کسب‌وکار", "Business Preferences"), style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(value = bName, onValueChange = { bName = it }, label = { Text(t("نام کسب‌وکار", "Business Name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = defVat, onValueChange = { defVat = it }, label = { Text(t("درصد پیش‌فرض مالیات %", "Default VAT %")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.updateSettings(bName.trim(), if (isToman) "toman" else "rial", Formatters.toAsciiDigits(defVat))
+                                }
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        onMessage(t("تنظیمات ذخیره شد.", "Settings saved."))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(t("ذخیره تنظیمات", "Save Settings"))
+                    }
+                    ToggleRow(t("تم تاریک", "Dark Mode"), darkTheme, onToggleTheme)
+                    ToggleRow(t("نمایش به تومان (به جای ریال)", "Display in Toman (vs Rial)"), isToman, onToggleUnit)
+                    ToggleRow(t("زبان فارسی (راست‌به‌چپ)", "Persian Language (RTL)"), isPersian, onToggleLang)
+                }
+            }
+        }
+
+        item(key = "security_pin") {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, sem.cardBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(t("امنیت خزانه، رمز PIN و اثر انگشت", "PIN & Biometric Lock"), style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text(
+                        if (canBiometric) t("احراز هویت بیومتریک (اثر انگشت/چهره) روی این دستگاه در دسترس است.", "Biometric unlock is available on this device.")
+                        else t("سنسور بیومتریک پیکربندی نشده؛ از رمز عددی Argon2id استفاده کنید.", "No biometric sensor enrolled; Argon2id PIN protects the vault."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.textMuted,
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it.filter { c -> c.isDigit() }.take(6) },
+                        label = { Text(t("تنظیم رمز ۴ تا ۶ رقمی جدید", "New 4-6 Digit PIN")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { HesabixNativeBridge.setPin(newPin) }
+                                    when (res) {
+                                        is BridgeResult.Ok -> {
+                                            newPin = ""
+                                            onMessage(t("رمز PIN با Argon2id ذخیره و قفل فعال شد.", "PIN saved with Argon2id & locked."))
+                                            onRefresh()
+                                        }
+                                        is BridgeResult.Err -> onMessage(res.message)
+                                    }
+                                }
+                            },
+                            enabled = newPin.length in 4..6,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(t("تنظیم و قفل", "Set & Lock"))
+                        }
+                        if (dashboard.pinSet) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) { HesabixNativeBridge.clearPin() }
+                                        if (res is BridgeResult.Ok) {
+                                            onMessage(t("قفل PIN غیرفعال شد.", "PIN cleared."))
+                                            onRefresh()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(t("حذف PIN", "Clear PIN"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (slots.isNotEmpty()) {
+            item(key = "slots") {
+                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, sem.cardBorder), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(t("کسب‌وکارهای ذخیره شده روی دستگاه", "Workspaces on Device"), style = MaterialTheme.typography.titleSmall)
+                        slots.forEach { s ->
+                            Text("• $s" + if (s == dashboard.businessSlot) "  (${t("فعال", "active")})" else "", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "logout") {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val check = withContext(Dispatchers.IO) { HesabixNativeBridge.checkLogout() }
+                        when (check) {
+                            is BridgeResult.Ok -> {
+                                if (check.data.safe) {
+                                    withContext(Dispatchers.IO) { HesabixNativeBridge.wipeVault() }
+                                    onLoggedOut()
+                                } else {
+                                    showWipeWarning = check.data.pendingOps
+                                }
+                            }
+                            is BridgeResult.Err -> onMessage(check.message)
+                        }
+                    }
+                },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = sem.negative),
+                border = BorderStroke(1.dp, sem.negative.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(t("خروج امن و پاک‌سازی خزانه محلی", "Safe Logout & Wipe Local Vault"))
+            }
+        }
+    }
+
+    showWipeWarning?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { showWipeWarning = null },
+            title = { Text(t("هشدار اسناد همگام‌نشده", "Unsynced Operations Warning")) },
+            text = {
+                Text(
+                    t(
+                        "$pending عملیات آفلاین هنوز با سرور همگام نشده‌اند. با خروج و پاک‌سازی خزانه، این تغییرات حذف می‌شوند.",
+                        "$pending offline operations have not synced yet. Wiping the vault deletes them.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showWipeWarning = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) { HesabixNativeBridge.wipeVault() }
+                            onLoggedOut()
+                        }
+                    },
+                ) {
+                    Text(t("حذف و خروج", "Wipe & Exit"), color = sem.negative)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWipeWarning = null }) {
+                    Text(t("انصراف", "Cancel"))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = { onToggle() })
+    }
+}
+
+@Composable
+private fun ParityRoadmapSubScreen(isPersian: Boolean) {
+    val sem = LocalHesabixColors.current
+    fun t(fa: String, en: String): String = if (isPersian) fa else en
+
+    val groups = listOf(
+        Triple(t("هسته Wave 1 (پیاده‌سازی کامل در Rust + PG16 + SQLCipher + Android)", "Wave 1 Core (Implemented)"), true, t("۴۹ روتر اصلی: اشخاص، گروه‌ها، کالا/خدمات، دسته‌بندی، انبار و حواله‌ها، ۷ نوع فاکتور، بانک/صندوق/تنخواه، چک صیادی، دستیار پیامک بانکی، سند دوبل، گزارش‌های سود و زیان/تراز آزمایشی/ترازنامه، امنیت Argon2id + PIN + Biometric، همگام‌سازی آفلاین.", "49 core routers: Persons, Groups, Catalog, Categories, Warehouses & Stock Docs, 7 Invoice Kinds, Bank/Cash/Petty, Sayad Checks, Offline Bank SMS Parser, Double-Entry Journal, P&L/Trial Balance/Balance Sheet, Argon2id PIN/Biometric, Offline Sync.")),
+        Triple(t("Wave 3: خزانه پیشرفته، چک‌لیست و حسابداری تکمیلی", "Wave 3: Extended Accounting & Reports"), false, t("۱۴ روتر: ارز و تسعیر، مراکز هزینه، اقساط، پیش‌بینی نقدینگی، تاییدیه چندمرحله‌ای، گزارش‌های ترکیبی و چاپ قالبی.", "14 routers: multi-currency FX, cost centers, installments, cashflow forecasting, multi-stage approvals, custom print templates.")),
+        Triple(t("Wave 4: مالیات، سامانه مودیان، حقوق و دستمزد و بازرگانی", "Wave 4: Moadian Tax, Payroll & Commerce"), false, t("۱۳ روتر: سامانه مودیان (ارسال صورتحساب الکترونیکی)، حقوق و دستمزد، بیمه/مالیات حقوق، گمرک و خرید خارجی.", "13 routers: Iranian Moadian e-invoicing, payroll & HR, tax/insurance deductions, import/export trade.")),
+        Triple(t("Wave 5: هوش مصنوعی، اتوماسیون و API/پلاگین", "Wave 5: AI, Automation & Extensions"), false, t("۳۱ روتر: OCR فاکتور، وب‌هوک، گزارش‌ساز پویا، گردش کار خودکار و SDK افزونه‌های بومی.", "31 routers: invoice OCR, webhooks, dynamic report builder, workflow automation, plugin SDK.")),
+        Triple(t("Wave 6: افزونه‌های تخصصی (فروشگاه، رستوران، تعمیرات، باشگاه و …)", "Wave 6: Vertical Plugins"), false, t("۶۶ روتر: درگاه‌های پرداخت آنلاین، دیجی‌کالا/ووکامرس، تولید/BOM، تعمیرات، کلینیک/رستوران، باشگاه مشتریان و اعلانات پیامکی.", "66 routers: payment gateways, e-commerce sync, manufacturing/BOM, repair shop, POS vertical kits, loyalty club & SMS gateways.")),
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = t(
+                        "گزارش شفاف از کل ۱۷۳ روتر سورس اصلی hesabix/arc و ۱۹۵ صفحه UI — هیچ قابلیتی پنهان یا حذف نشده است. جزئیات کامل در docs/PARITY_AUDIT.md ثبت شده است.",
+                        "Honest coverage map across all 173 upstream hesabix/arc routers and 195 UI pages. Full line-by-line tracking lives in docs/PARITY_AUDIT.md.",
+                    ),
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+        items(groups) { (title, done, desc) ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (done) sem.positive.copy(alpha = 0.5f) else sem.cardBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        StatusPill(
+                            label = if (done) t("انجام‌شده", "LIVE") else t("نقشه راه", "PLANNED"),
+                            containerColor = if (done) sem.positiveContainer else sem.warningContainer,
+                            contentColor = if (done) sem.positive else sem.warning,
+                        )
+                    }
+                    Text(desc, style = MaterialTheme.typography.bodySmall, color = sem.textMuted)
+                }
+            }
+        }
+    }
+}

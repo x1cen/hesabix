@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod core_accounting;
 pub mod error;
 pub mod key_store;
 pub mod paths;

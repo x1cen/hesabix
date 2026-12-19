@@ -19,7 +19,9 @@ use hesabix_auth::session::{create_session, rotate_session};
 use hesabix_core::entities::{AccountType, InventoryNegativePolicy, InventoryValuationMethod};
 use hesabix_core::hlc::Hlc;
 use hesabix_core::ids::{
-    AccountId, ConflictId, DocumentId, FiscalYearId, PersonId, ProductId, UserId, WarehouseId,
+    AccountId, BankAccountId, CashRegisterId, CategoryId, CheckId, ConflictId, DocumentId,
+    FiscalYearId, PersonGroupId, PersonId, PettyCashId, ProductId, UserId, WarehouseDocumentId,
+    WarehouseId,
 };
 use hesabix_core::inventory::{StockMovement, compute_kardex};
 use hesabix_core::invoice::{InvoiceInput, build_invoice_posting};
@@ -28,9 +30,11 @@ use hesabix_core::money::{CurrencyRounding, ExchangeRate, Money};
 use hesabix_core::rbac::PermissionFlag;
 use hesabix_db_pg::{repos, sync_changelog};
 use hesabix_proto::accounting::{
-    AccountDto, AccountLedgerRowDto, BusinessDto, CreateBusinessRequest, CurrencyDto,
-    DashboardSummaryDto, DocumentSummaryDto, FiscalYearDto, PersonDto, PostInvoiceRequest,
-    PostInvoiceResponse, ProductDto, TrialBalanceRowDto, WarehouseDto,
+    AccountDto, AccountLedgerRowDto, BalanceSheetReportDto, BankAccountDto, BusinessDto,
+    CashRegisterDto, CategoryDto, CheckDto, CreateBusinessRequest, CurrencyDto,
+    DashboardSummaryDto, DocumentSummaryDto, FiscalYearDto, PersonDto, PersonGroupDto,
+    PettyCashDto, PnlReportDto, PostInvoiceRequest, PostInvoiceResponse, ProductDto,
+    TrialBalanceRowDto, UpdateCheckStatusRequest, WarehouseDocDto, WarehouseDto,
 };
 use hesabix_proto::auth::{
     CreateApiKeyRequest, CreateApiKeyResponse, HealthResponse, LoginRequest, RefreshRequest,
@@ -82,6 +86,16 @@ use utoipa::OpenApi;
         WarehouseDto,
         TrialBalanceRowDto,
         DashboardSummaryDto,
+        CategoryDto,
+        PersonGroupDto,
+        BankAccountDto,
+        CashRegisterDto,
+        PettyCashDto,
+        CheckDto,
+        WarehouseDocDto,
+        UpdateCheckStatusRequest,
+        PnlReportDto,
+        BalanceSheetReportDto,
         SyncPushRequest,
         SyncPushResponse,
         SyncPullResponse,
@@ -139,6 +153,37 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
             get(account_ledger_handler),
         )
         .route("/reports/kardex", post(kardex_calc_handler))
+        .route("/reports/pnl", get(pnl_report_handler))
+        .route("/reports/balance-sheet", get(balance_sheet_report_handler))
+        .route(
+            "/categories",
+            get(list_categories_handler).post(create_category_handler),
+        )
+        .route(
+            "/person-groups",
+            get(list_person_groups_handler).post(create_person_group_handler),
+        )
+        .route(
+            "/bank-accounts",
+            get(list_bank_accounts_handler).post(create_bank_account_handler),
+        )
+        .route(
+            "/cash-registers",
+            get(list_cash_registers_handler).post(create_cash_register_handler),
+        )
+        .route(
+            "/petty-cash",
+            get(list_petty_cash_handler).post(create_petty_cash_handler),
+        )
+        .route(
+            "/checks",
+            get(list_checks_handler).post(create_check_handler),
+        )
+        .route("/checks/{id}/status", post(update_check_status_handler))
+        .route(
+            "/warehouse-documents",
+            get(list_warehouse_docs_handler).post(create_warehouse_doc_handler),
+        )
         .route("/openapi.json", get(openapi_json_handler))
         .route("/sync/push", post(sync_push_handler))
         .route("/sync/pull", get(sync_pull_handler))
@@ -743,7 +788,6 @@ async fn trial_balance_handler(
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     Ok(Json(ApiSuccess::new(rows, tenant.meta.request_id)))
 }
-
 #[derive(Deserialize)]
 struct KardexCalcRequest {
     product_id: ProductId,
@@ -1185,4 +1229,440 @@ async fn account_ledger_handler(
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     Ok(Json(ApiSuccess::new(rows, tenant.meta.request_id)))
+}
+
+async fn list_categories_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<CategoryDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadInventory)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_categories(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_category_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<CategoryDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<CategoryDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteInventory)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = CategoryId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_category(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn list_person_groups_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<PersonGroupDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadPersons)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_person_groups(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_person_group_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<PersonGroupDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<PersonGroupDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WritePersons)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = PersonGroupId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_person_group(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn list_bank_accounts_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<BankAccountDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_bank_accounts(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_bank_account_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<BankAccountDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<BankAccountDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = BankAccountId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_bank_account(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn list_cash_registers_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<CashRegisterDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_cash_registers(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_cash_register_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<CashRegisterDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<CashRegisterDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = CashRegisterId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_cash_register(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn list_petty_cash_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<PettyCashDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_petty_cash(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_petty_cash_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<PettyCashDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<PettyCashDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = PettyCashId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_petty_cash(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn list_checks_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<CheckDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_checks(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_check_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<CheckDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<CheckDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = CheckId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_check(&mut tx, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn update_check_status_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path(id): Path<CheckId>,
+    Json(req): Json<UpdateCheckStatusRequest>,
+) -> Result<Json<ApiSuccess<serde_json::Value>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteTreasury)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let ok = repos::update_check_status(&mut tx, id, req.status)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if !ok {
+        return Err(AppError::from_db(
+            hesabix_db_pg::DbError::NotFound("check not found".to_owned()),
+            &tenant.meta.request_id,
+            tenant.meta.locale,
+        ));
+    }
+    Ok(Json(ApiSuccess::new(
+        serde_json::json!({ "updated": true, "id": id }),
+        tenant.meta.request_id,
+    )))
+}
+
+async fn list_warehouse_docs_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Query(page): Query<PageRequest>,
+) -> Result<Json<ApiSuccess<Vec<WarehouseDocDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadInventory)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let items = repos::list_warehouse_documents(&mut tx, page.limit.unwrap_or(50))
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(items, tenant.meta.request_id)))
+}
+
+async fn create_warehouse_doc_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Json(mut dto): Json<WarehouseDocDto>,
+) -> Result<(StatusCode, Json<ApiSuccess<WarehouseDocDto>>), AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::WriteInventory)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if dto.id.as_uuid().is_nil() {
+        dto.id = WarehouseDocumentId::new_v7();
+    }
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let created = repos::create_warehouse_document(&mut tx, tenant.ctx.user_id, &dto)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiSuccess::new(created, tenant.meta.request_id)),
+    ))
+}
+
+async fn pnl_report_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<PnlReportDto>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadReports)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let report = repos::pnl_report(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(report, tenant.meta.request_id)))
+}
+
+async fn balance_sheet_report_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<BalanceSheetReportDto>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ReadReports)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let report = repos::balance_sheet_report(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(report, tenant.meta.request_id)))
 }

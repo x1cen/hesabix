@@ -1,33 +1,40 @@
 package ir.hesabix.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -39,21 +46,44 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import ir.hesabix.app.UiPreferences
 import ir.hesabix.app.bridge.BridgeResult
-import ir.hesabix.app.bridge.DashboardSnapshot
+import ir.hesabix.app.bridge.FullDashboard
 import ir.hesabix.app.bridge.HesabixNativeBridge
-import ir.hesabix.app.ui.screens.AuthVaultScreen
-import ir.hesabix.app.ui.screens.CatalogScreen
+import ir.hesabix.app.ui.components.PinLockScreen
+import ir.hesabix.app.ui.components.StatusPill
+import ir.hesabix.app.ui.screens.ContactsInventoryScreen
 import ir.hesabix.app.ui.screens.DashboardScreen
-import ir.hesabix.app.ui.screens.LedgerSyncScreen
+import ir.hesabix.app.ui.screens.HubReportsScreen
+import ir.hesabix.app.ui.screens.OnboardingVaultScreen
 import ir.hesabix.app.ui.screens.PosInvoiceScreen
+import ir.hesabix.app.ui.screens.TreasuryScreen
+import ir.hesabix.app.ui.theme.HesabixTheme
+import ir.hesabix.app.ui.theme.LocalHesabixColors
+import ir.hesabix.app.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class NavDestination(
+    val index: Int,
+    val labelFa: String,
+    val labelEn: String,
+    val icon: ImageVector,
+)
+
+private val DESTINATIONS = listOf(
+    NavDestination(0, "خانه", "Home", Icons.Rounded.Home),
+    NavDestination(1, "فروش", "POS", Icons.Rounded.PointOfSale),
+    NavDestination(2, "خزانه", "Treasury", Icons.Rounded.AccountBalance),
+    NavDestination(3, "اشخاص و کالا", "Catalog", Icons.Rounded.Inventory2),
+    NavDestination(4, "بیشتر", "More", Icons.Rounded.GridView),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,230 +91,364 @@ fun HesabixApp(
     vaultBaseDir: String,
     isOnline: Boolean,
     reconnectSignal: Int,
+    initialPrefs: UiPreferences,
+    onSavePrefs: (UiPreferences) -> Unit,
+    canUseBiometric: () -> Boolean,
+    onAuthenticateBiometric: (
+        title: String,
+        subtitle: String,
+        negativeText: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) -> Unit,
 ) {
-    var isPersian by remember { mutableStateOf(true) }
-    var selectedTab by remember { mutableIntStateOf(4) }
-    var snapshot by remember { mutableStateOf<DashboardSnapshot?>(null) }
-    var serverUrl by remember { mutableStateOf("https://sync.hesabix.ir") }
-    var accessToken by remember { mutableStateOf("") }
-    var pinUnlockInput by remember { mutableStateOf("") }
+    var isPersian by remember { mutableStateOf(initialPrefs.isPersian) }
+    var darkTheme by remember { mutableStateOf(initialPrefs.darkTheme) }
+    var isToman by remember { mutableStateOf(initialPrefs.isToman) }
+    var lastSlot by remember { mutableStateOf(initialPrefs.lastSlot) }
+
+    var dashboard by remember { mutableStateOf<FullDashboard?>(null) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var treasuryInitialMode by remember { mutableStateOf("vaults") }
+    var contactsInitialSubTab by remember { mutableIntStateOf(-1) }
+    var hubInitialSection by remember { mutableStateOf("hub") }
+    var pinLocked by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
     fun t(fa: String, en: String): String = if (isPersian) fa else en
+
+    fun showMessage(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun persistPrefs() {
+        onSavePrefs(
+            UiPreferences(
+                isPersian = isPersian,
+                darkTheme = darkTheme,
+                isToman = isToman,
+                lastSlot = lastSlot,
+            ),
+        )
+    }
 
     fun refreshDashboard() {
         scope.launch {
-            val res = withContext(Dispatchers.IO) { HesabixNativeBridge.dashboard() }
-            if (res is BridgeResult.Ok) {
-                snapshot = res.data
-            }
-        }
-    }
-
-    fun runSyncNow() {
-        if (snapshot == null || isSyncing || serverUrl.isBlank() || accessToken.isBlank()) return
-        isSyncing = true
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                HesabixNativeBridge.triggerSync(serverUrl, accessToken)
-            }
-            isSyncing = false
+            val res = withContext(Dispatchers.IO) { HesabixNativeBridge.dashboardFull() }
             when (res) {
                 is BridgeResult.Ok -> {
-                    val s = res.data
-                    snackbarHostState.showSnackbar(
-                        t(
-                            "همگام‌سازی انجام شد: ارسال=${s.pushedOk} دریافت=${s.pulled} تعارض=${s.conflicted}",
-                            "Synced: pushed=${s.pushedOk} pulled=${s.pulled} conflicts=${s.conflicted}",
-                        ),
-                    )
-                    refreshDashboard()
+                    dashboard = res.data
+                    pinLocked = res.data.pinSet && res.data.pinLocked
                 }
-                is BridgeResult.Err -> snackbarHostState.showSnackbar(res.message)
+                is BridgeResult.Err -> showMessage(res.message)
             }
         }
     }
 
-    // Automatic sync when connectivity returns after offline period.
     LaunchedEffect(reconnectSignal) {
-        if (reconnectSignal > 0 && isOnline && snapshot != null && accessToken.isNotBlank()) {
-            runSyncNow()
+        if (reconnectSignal > 0 && dashboard != null) {
+            showMessage(t("اتصال برقرار شد — آماده همگام‌سازی.", "Back online — ready to sync."))
+            refreshDashboard()
         }
     }
 
-    CompositionLocalProvider(
-        LocalLayoutDirection provides if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr,
-    ) {
-        val current = snapshot
-        if (current != null && current.pinLocked && current.pinSet) {
-            Surface(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = t("حسابیکس — قفل امنیتی", "Hesabix — PIN Lock"),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    OutlinedTextField(
-                        value = pinUnlockInput,
-                        onValueChange = { pinUnlockInput = it },
-                        label = { Text(t("رمز محلی Argon2id", "Argon2id PIN")) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    pinError?.let {
-                        Text(text = it, color = MaterialTheme.colorScheme.error)
+    val dir = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
+    HesabixTheme(darkTheme = darkTheme) {
+        CompositionLocalProvider(LocalLayoutDirection provides dir) {
+            val sem = LocalHesabixColors.current
+            val currentDash = dashboard
+
+            if (currentDash == null) {
+                Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+                    Box(modifier = Modifier.padding(padding)) {
+                        OnboardingVaultScreen(
+                            isPersian = isPersian,
+                            vaultBaseDir = vaultBaseDir,
+                            initialSlot = lastSlot,
+                            onToggleLang = {
+                                isPersian = !isPersian
+                                persistPrefs()
+                            },
+                            onVaultOpened = { dash, slot ->
+                                lastSlot = slot
+                                persistPrefs()
+                                dashboard = dash
+                                pinLocked = dash.pinSet && dash.pinLocked
+                                pinError = null
+                                selectedTab = 0
+                            },
+                            onMessage = ::showMessage,
+                        )
                     }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    HesabixNativeBridge.verifyPin(pinUnlockInput)
-                                }
-                                when (res) {
-                                    is BridgeResult.Ok -> {
-                                        pinUnlockInput = ""
+                }
+                return@CompositionLocalProvider
+            }
+
+            if (currentDash.pinSet && pinLocked) {
+                PinLockScreen(
+                    isPersian = isPersian,
+                    errorText = pinError,
+                    canBiometric = canUseBiometric(),
+                    onSubmitPin = { entered ->
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { HesabixNativeBridge.verifyPin(entered) }
+                            when (res) {
+                                is BridgeResult.Ok -> {
+                                    if (res.data) {
+                                        pinLocked = false
                                         pinError = null
                                         refreshDashboard()
+                                    } else {
+                                        pinError = t("رمز عبور اشتباه است.", "Incorrect PIN.")
                                     }
-                                    is BridgeResult.Err -> pinError = res.message
+                                }
+                                is BridgeResult.Err -> pinError = res.message
+                            }
+                        }
+                    },
+                    onBiometricClick = {
+                        onAuthenticateBiometric(
+                            t("باز کردن قفل حسابیکس", "Unlock Hesabix"),
+                            t("با اثر انگشت یا چهره وارد شوید", "Confirm with biometrics"),
+                            t("استفاده از رمز عددی", "Use PIN"),
+                            {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { HesabixNativeBridge.unlockBiometric() }
+                                    pinLocked = false
+                                    pinError = null
+                                    refreshDashboard()
+                                }
+                            },
+                            { err -> pinError = err },
+                        )
+                    },
+                )
+                return@CompositionLocalProvider
+            }
+
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                        ),
+                        title = {
+                            Column {
+                                Text(
+                                    text = currentDash.businessName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (isPersian) Formatters.toPersianDigits(currentDash.jalaliToday) else currentDash.isoToday,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = sem.textMuted,
+                                    )
+                                    StatusPill(
+                                        label = if (isOnline) t("آنلاین", "Online") else t("آفلاین", "Offline"),
+                                        containerColor = if (isOnline) sem.positiveContainer else sem.warningContainer,
+                                        contentColor = if (isOnline) sem.positive else sem.warning,
+                                        icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                    )
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(t("باز کردن قفل", "Unlock"))
-                    }
-                }
-            }
-            return@CompositionLocalProvider
-        }
-
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                text = t("حسابیکس", "Hesabix"),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            val netLabel = when {
-                                isSyncing -> t("در حال همگام‌سازی…", "Syncing…")
-                                isOnline -> t("آنلاین", "Online")
-                                else -> t("آفلاین — ذخیره در SQLCipher", "Offline — SQLCipher")
+                        actions = {
+                            if (currentDash.pinSet) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { HesabixNativeBridge.lockNow() }
+                                            pinLocked = true
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = t("قفل کردن", "Lock"))
+                                }
                             }
-                            val pending = current?.pendingOps ?: 0
-                            Text(
-                                text = "$netLabel (${pending})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    },
-                    actions = {
-                        TextButton(onClick = { isPersian = !isPersian }) {
-                            Text(if (isPersian) "EN" else "فا")
-                        }
-                        IconButton(onClick = { runSyncNow() }) {
-                            Icon(
-                                imageVector = Icons.Filled.Sync,
-                                contentDescription = t("همگام‌سازی", "Sync"),
-                            )
-                        }
-                    },
-                )
-            },
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Filled.Dashboard, contentDescription = null) },
-                        label = { Text(t("داشبورد", "Home")) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Filled.Inventory2, contentDescription = null) },
-                        label = { Text(t("کاتالوگ", "Catalog")) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Filled.PointOfSale, contentDescription = null) },
-                        label = { Text(t("فروش", "POS")) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Filled.AccountBalance, contentDescription = null) },
-                        label = { Text(t("دفتر", "Ledger")) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                        label = { Text(t("خزانه", "Vault")) },
-                    )
-                }
-            },
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                when (selectedTab) {
-                    0 -> DashboardScreen(
-                        isPersian = isPersian,
-                        snapshot = current,
-                        onRefresh = ::refreshDashboard,
-                    )
-                    1 -> CatalogScreen(
-                        isPersian = isPersian,
-                        snapshot = current,
-                        onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                        onChanged = ::refreshDashboard,
-                    )
-                    2 -> PosInvoiceScreen(
-                        isPersian = isPersian,
-                        onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                        onChanged = ::refreshDashboard,
-                    )
-                    3 -> LedgerSyncScreen(
-                        isPersian = isPersian,
-                        snapshot = current,
-                        onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                        onChanged = ::refreshDashboard,
-                    )
-                    else -> AuthVaultScreen(
-                        isPersian = isPersian,
-                        vaultBaseDir = vaultBaseDir,
-                        vaultOpen = current != null,
-                        serverUrl = serverUrl,
-                        onServerUrlChange = { serverUrl = it },
-                        accessToken = accessToken,
-                        onAccessTokenChange = { accessToken = it },
-                        onVaultOpened = {
-                            snapshot = it
-                            selectedTab = 0
+                            IconButton(
+                                onClick = {
+                                    darkTheme = !darkTheme
+                                    persistPrefs()
+                                },
+                            ) {
+                                Icon(
+                                    if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = t("تغییر تم", "Toggle theme"),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    isPersian = !isPersian
+                                    persistPrefs()
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Translate, contentDescription = t("تغییر زبان", "Toggle language"))
+                            }
                         },
-                        onVaultWiped = { snapshot = null },
-                        onRefresh = ::refreshDashboard,
-                        onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                     )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        DESTINATIONS.forEach { dest ->
+                            NavigationBarItem(
+                                selected = selectedTab == dest.index,
+                                onClick = {
+                                    if (dest.index == 4) hubInitialSection = "hub"
+                                    selectedTab = dest.index
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = dest.icon,
+                                        contentDescription = if (isPersian) dest.labelFa else dest.labelEn,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (isPersian) dest.labelFa else dest.labelEn,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "mainTabs",
+                    ) { tab ->
+                        when (tab) {
+                            0 -> DashboardScreen(
+                                isPersian = isPersian,
+                                isToman = isToman,
+                                isOnline = isOnline,
+                                isSyncing = isSyncing,
+                                dashboard = currentDash,
+                                onToggleUnit = {
+                                    isToman = !isToman
+                                    persistPrefs()
+                                },
+                                onSyncNow = {
+                                    hubInitialSection = "sync"
+                                    selectedTab = 4
+                                },
+                                onQuickAction = { action ->
+                                    when (action) {
+                                        "pos" -> selectedTab = 1
+                                        "treasury_entry" -> {
+                                            treasuryInitialMode = "entry"
+                                            selectedTab = 2
+                                        }
+                                        "expense" -> {
+                                            treasuryInitialMode = "expense"
+                                            selectedTab = 2
+                                        }
+                                        "checks" -> {
+                                            treasuryInitialMode = "checks"
+                                            selectedTab = 2
+                                        }
+                                        "sms" -> {
+                                            treasuryInitialMode = "sms"
+                                            selectedTab = 2
+                                        }
+                                        "warehouse" -> {
+                                            contactsInitialSubTab = 2
+                                            selectedTab = 3
+                                        }
+                                        "journal" -> {
+                                            hubInitialSection = "journal"
+                                            selectedTab = 4
+                                        }
+                                        "reports" -> {
+                                            hubInitialSection = "reports"
+                                            selectedTab = 4
+                                        }
+                                        "sync" -> {
+                                            hubInitialSection = "sync"
+                                            selectedTab = 4
+                                        }
+                                    }
+                                },
+                            )
+
+                            1 -> PosInvoiceScreen(
+                                isPersian = isPersian,
+                                isToman = isToman,
+                                dashboard = currentDash,
+                                onRefresh = ::refreshDashboard,
+                                onMessage = ::showMessage,
+                            )
+
+                            2 -> TreasuryScreen(
+                                isPersian = isPersian,
+                                isToman = isToman,
+                                dashboard = currentDash,
+                                initialMode = treasuryInitialMode,
+                                onModeConsumed = { treasuryInitialMode = "vaults" },
+                                onRefresh = ::refreshDashboard,
+                                onMessage = ::showMessage,
+                            )
+
+                            3 -> ContactsInventoryScreen(
+                                isPersian = isPersian,
+                                isToman = isToman,
+                                dashboard = currentDash,
+                                initialSubTab = contactsInitialSubTab,
+                                onSubTabConsumed = { contactsInitialSubTab = -1 },
+                                onRefresh = ::refreshDashboard,
+                                onMessage = ::showMessage,
+                            )
+
+                            else -> HubReportsScreen(
+                                isPersian = isPersian,
+                                isToman = isToman,
+                                darkTheme = darkTheme,
+                                canBiometric = canUseBiometric(),
+                                dashboard = currentDash,
+                                vaultBaseDir = vaultBaseDir,
+                                initialSection = hubInitialSection,
+                                onSectionConsumed = { hubInitialSection = "hub" },
+                                onToggleTheme = {
+                                    darkTheme = !darkTheme
+                                    persistPrefs()
+                                },
+                                onToggleLang = {
+                                    isPersian = !isPersian
+                                    persistPrefs()
+                                },
+                                onToggleUnit = {
+                                    isToman = !isToman
+                                    persistPrefs()
+                                },
+                                onRefresh = ::refreshDashboard,
+                                onMessage = ::showMessage,
+                                onLoggedOut = {
+                                    dashboard = null
+                                    pinLocked = false
+                                    pinError = null
+                                    selectedTab = 0
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

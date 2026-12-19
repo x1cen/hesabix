@@ -7,6 +7,7 @@
 - All Wave 0–2 crates compile cleanly with `cargo clippy --workspace --all-targets -- -D warnings` and pass unit, RLS isolation, accounting parity, and offline sync replay tests.
 - Every `G1`–`G8` invariant in [../THREAT-MODEL.md](../THREAT-MODEL.md) verified.
 - GitHub Actions produces pre-beta release artifacts for Server (Linux x86_64/arm64 + container), Windows (`.msi`/`.exe`), Linux (`.AppImage`/`.deb`/`.tar.gz`), and Android (`.apk`/`.aab` with 16KB page alignment).
+- Line-by-line audit of all 173 upstream `hesabix/arc` routers and 195 UI pages is maintained in [../docs/PARITY_AUDIT.md](../docs/PARITY_AUDIT.md); the redesigned Neo-Fintech Android Compose UI specification is in [../docs/ANDROID_UI_SKILL_SPEC.md](../docs/ANDROID_UI_SKILL_SPEC.md).
 
 ## ADR Index ([DECISIONS.md](DECISIONS.md))
 

@@ -497,3 +497,103 @@ pub struct PostInvoiceResponse {
     /// Calculated commercial totals.
     pub totals: InvoiceTotals,
 }
+
+/// Product/service category DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CategoryDto {
+    /// Category UUIDv7.
+    pub id: CategoryId,
+    /// Optional parent category UUIDv7.
+    pub parent_id: Option<CategoryId>,
+    /// Display name.
+    pub name: String,
+}
+
+/// Person group DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PersonGroupDto {
+    /// Person group UUIDv7.
+    pub id: PersonGroupId,
+    /// Display name.
+    pub name: String,
+}
+
+/// Bank account DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BankAccountDto {
+    /// Bank account UUIDv7.
+    pub id: BankAccountId,
+    /// Currency UUIDv7.
+    pub currency_id: CurrencyId,
+    /// Unique code within business.
+    pub code: String,
+    /// Account display name.
+    pub name: String,
+    /// Optional account number.
+    pub account_number: Option<String>,
+    /// Optional Sheba IBAN (`IR...`).
+    pub sheba_number: Option<String>,
+    /// Optional card number.
+    pub card_number: Option<String>,
+    /// Active toggle.
+    pub is_active: bool,
+}
+
+/// Cash register DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CashRegisterDto {
+    /// Cash register UUIDv7.
+    pub id: CashRegisterId,
+    /// Currency UUIDv7.
+    pub currency_id: CurrencyId,
+    /// Unique code within business.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Active toggle.
+    pub is_active: bool,
+}
+
+/// Petty cash fund DTO.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PettyCashDto {
+    /// Petty cash UUIDv7.
+    pub id: PettyCashId,
+    /// Currency UUIDv7.
+    pub currency_id: CurrencyId,
+    /// Unique code within business.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Active toggle.
+    pub is_active: bool,
+}
+
+/// Request to transition a Sayad check lifecycle status.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateCheckStatusRequest {
+    /// New check status (`in_hand`, `deposited`, `cleared`, `bounced`, `endorsed`, `cancelled`).
+    pub status: CheckStatus,
+}
+
+/// Profit & Loss summary report DTO computed strictly with exact `Decimal`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PnlReportDto {
+    /// Total posted revenue in base currency.
+    pub revenue_base: BaseMoney,
+    /// Total posted expenses in base currency.
+    pub expenses_base: BaseMoney,
+    /// Net profit (`revenue - expenses`) in base currency.
+    pub net_profit_base: BaseMoney,
+}
+
+/// Balance Sheet summary report DTO computed strictly with exact `Decimal`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BalanceSheetReportDto {
+    /// Total posted assets in base currency.
+    pub assets_base: BaseMoney,
+    /// Total posted liabilities in base currency.
+    pub liabilities_base: BaseMoney,
+    /// Total equity including current-period net profit in base currency.
+    pub equity_base: BaseMoney,
+}
