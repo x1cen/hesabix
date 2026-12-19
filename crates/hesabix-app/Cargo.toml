@@ -12,7 +12,7 @@ chrono.workspace = true
 gpui-kit = { workspace = true, optional = true }
 hesabix-core.workspace = true
 hesabix-local-db.workspace = true
-hesabix-plugin-sdk.workspace = true
+hesabix-plugin-sdk = { workspace = true, optional = true }
 hesabix-proto.workspace = true
 hesabix-sync.workspace = true
 hex.workspace = true
@@ -31,7 +31,7 @@ crate-type = ["rlib"]
 
 [features]
 default = []
-desktop-ui = ["dep:gpui-kit", "hesabix-local-db/os-keyring"]
+desktop-ui = ["dep:gpui-kit", "dep:hesabix-plugin-sdk", "hesabix-local-db/os-keyring"]
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true
