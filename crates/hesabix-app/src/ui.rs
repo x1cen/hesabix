@@ -4,8 +4,11 @@
 //! Zero WebView overhead, native RTL/LTR layout mirroring, exact `Decimal` math,
 //! and isolated AES-256 SQLCipher offline vaults with automatic sync reconciliation.
 
+use crate::branding::{
+    ClientConfig, decode_logo_bytes, load_client_config, load_logo_file, save_client_config,
+};
 use crate::lock::{hash_local_pin, verify_local_pin};
-use crate::security::is_allowed_external_url;
+use crate::security::normalize_custom_server_url;
 use crate::viewmodels::{
     AppScreen, AppViewState, LogoutCheck, action_create_invoice_offline,
     action_create_person_offline, action_create_product_offline, action_export_documents_csv,
@@ -18,27 +21,34 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    div, px, rgb, size,
+    App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, TaskExt as _, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, px, rgb, size,
 };
 use hesabix_core::calendar::{CalendarType, JalaliDate};
 use hesabix_core::entities::PersonType;
 use hesabix_core::ids::{BusinessId, DeviceId, UserId};
+use hesabix_local_db::core_accounting as ca;
 use hesabix_local_db::key_store::{DbKeyProvider, PassphraseKeyProvider};
 use hesabix_local_db::paths::vault_db_path;
 use hesabix_local_db::pool::LocalVault;
 use hesabix_local_db::repo as local_repo;
 use hesabix_local_db::wipe::wipe_business_vault;
+use hesabix_proto::branding::{DEFAULT_BRAND_NAME, UpdateBrandingRequest, validate_brand_name};
 use hesabix_proto::i18n::{Locale, MessageKey};
 use hesabix_proto::sync::ConflictResolution;
 use hesabix_sync::SyncStatus;
-use hesabix_sync::client::HttpSyncClient;
+use hesabix_sync::client::{
+    HttpSyncClient, fetch_remote_branding, list_remote_businesses, login_remote, logout_remote,
+    push_remote_branding, refresh_remote,
+};
 use hesabix_sync::conflicts::export_conflict_bundle;
 use hesabix_sync::engine::run_sync_cycle;
+use hesabix_sync::error::SyncError;
 use secrecy::SecretString;
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const APP_FONT_FAMILY: &str = "Gheychi Fa";
 const APP_FONT_FAMILY_SEMIBOLD: &str = "Gheychi Fa SemiBold";
@@ -134,13 +144,19 @@ pub fn run_desktop_app() {
                 tracing::warn!(error = %err, "failed to register bundled GheychiFa fonts");
             }
             Theme::global_mut(cx).font_family = SharedString::from(APP_FONT_FAMILY);
+            let cfg = load_client_config(&default_data_dir());
+            let win_title = if cfg.brand_name == DEFAULT_BRAND_NAME || cfg.brand_name.is_empty() {
+                "Hesabix — حسابیکس".to_owned()
+            } else {
+                cfg.brand_name.clone()
+            };
             let bounds = Bounds::centered(None, size(px(1240.0), px(820.0)), cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     app_id: Some("hesabix".to_owned()),
                     titlebar: Some(TitlebarOptions {
-                        title: Some(SharedString::from("Hesabix — حسابیکس")),
+                        title: Some(SharedString::from(win_title)),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -186,6 +202,10 @@ impl Default for VaultSession {
 struct HesabixDesktopApp {
     state: AppViewState,
     session: VaultSession,
+    client_config: ClientConfig,
+    brand_logo: Option<Arc<Image>>,
+    server_logged_in: bool,
+    server_user_email: Option<String>,
     conflict_drawer_open: bool,
     sync_in_flight: bool,
 
@@ -193,7 +213,11 @@ struct HesabixDesktopApp {
     passphrase_input: Entity<InputState>,
     slot_input: Entity<InputState>,
     server_url_input: Entity<InputState>,
+    login_email_input: Entity<InputState>,
+    login_password_input: Entity<InputState>,
     token_input: Entity<InputState>,
+    brand_name_input: Entity<InputState>,
+    logo_path_input: Entity<InputState>,
     pin_setup_input: Entity<InputState>,
     pin_unlock_input: Entity<InputState>,
     person_code_input: Entity<InputState>,
@@ -208,22 +232,55 @@ struct HesabixDesktopApp {
     journal_credit_input: Entity<InputState>,
 }
 
+fn build_brand_image(cfg: &ClientConfig) -> Option<Arc<Image>> {
+    let (mime, b64) = (cfg.logo_mime.as_deref()?, cfg.logo_base64.as_deref()?);
+    let (canonical_mime, bytes) = decode_logo_bytes(mime, b64).ok()?;
+    let format = match canonical_mime.as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/webp" => ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 impl HesabixDesktopApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let make_input =
             |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
                 cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
             };
+        let session = VaultSession::default();
+        let client_config = load_client_config(&session.base_dir);
+        let brand_logo = build_brand_image(&client_config);
+        let initial_url = client_config.server_url.clone();
+        let initial_brand = client_config.brand_name.clone();
 
         Self {
             state: AppViewState::default(),
-            session: VaultSession::default(),
+            session,
+            client_config,
+            brand_logo,
+            server_logged_in: false,
+            server_user_email: None,
             conflict_drawer_open: false,
             sync_in_flight: false,
             passphrase_input: make_input("Vault passphrase (min 6 chars)", window, cx),
             slot_input: make_input("Business slot (default-business)", window, cx),
-            server_url_input: make_input("https://sync.example.com", window, cx),
-            token_input: make_input("Bearer access token", window, cx),
+            server_url_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://erp.company.ir")
+                    .default_value(initial_url)
+            }),
+            login_email_input: make_input("Email or mobile", window, cx),
+            login_password_input: make_input("Server password (saved encrypted)", window, cx),
+            token_input: make_input("Manual Bearer token (optional)", window, cx),
+            brand_name_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Brand display name")
+                    .default_value(initial_brand)
+            }),
+            logo_path_input: make_input("Path to PNG / JPEG / WebP logo (<= 256 KiB)", window, cx),
             pin_setup_input: make_input("Set 4+ char Argon2id PIN", window, cx),
             pin_unlock_input: make_input("Enter PIN to unlock", window, cx),
             person_code_input: make_input("Code (e.g. C-101)", window, cx),
@@ -309,6 +366,19 @@ impl HesabixDesktopApp {
                 };
                 self.state.conflicts =
                     local_repo::list_open_local_conflicts(&vault).unwrap_or_default();
+                let has_access = ca::get_setting(&vault, "auth_access_token")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| !s.trim().is_empty());
+                let has_refresh = ca::get_setting(&vault, "auth_refresh_token")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| !s.trim().is_empty());
+                self.server_logged_in = has_access || has_refresh;
+                self.server_user_email = ca::get_setting(&vault, "auth_user_email")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty());
                 self.session.vault = Some(vault);
                 self.session.slot = slot;
                 self.session.pending_wipe_confirm = false;
@@ -587,25 +657,44 @@ impl HesabixDesktopApp {
         if self.sync_in_flight {
             return;
         }
-        let server_url = self.server_url_input.read(cx).value().to_string();
-        let token = self.token_input.read(cx).value().to_string();
-        if !is_allowed_external_url(&server_url) {
+        let server_url = match normalize_custom_server_url(&self.server_url_input.read(cx).value())
+        {
+            Ok(u) => u,
+            Err(err) => {
+                self.session.status_message = err;
+                cx.notify();
+                return;
+            }
+        };
+        let token = {
+            let typed = self.token_input.read(cx).value().to_string();
+            if !typed.trim().is_empty() {
+                let _ = ca::set_setting(&vault, "auth_access_token", typed.trim());
+                typed.trim().to_owned()
+            } else {
+                ca::get_setting(&vault, "auth_access_token")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_default()
+            }
+        };
+        let has_refresh = ca::get_setting(&vault, "auth_refresh_token")
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.trim().is_empty());
+        if token.is_empty() && !has_refresh {
             self.session.status_message = self
                 .text(
-                    "آدرس سرور باید https:// معتبر و غیر لوپ‌بک باشد.",
-                    "Server URL must be a valid non-loopback https:// endpoint.",
+                    "ابتدا وارد حساب سرور شوید یا توکن دستی وارد کنید.",
+                    "Sign in to the server or enter a manual access token first.",
                 )
                 .to_owned();
             cx.notify();
             return;
         }
-        if token.trim().is_empty() {
-            self.session.status_message = self
-                .text("توکن دسترسی الزامی است.", "Access token is required.")
-                .to_owned();
-            cx.notify();
-            return;
-        }
+        self.client_config.server_url = server_url.clone();
+        let _ = save_client_config(&self.session.base_dir, &self.client_config);
         self.sync_in_flight = true;
         self.state.sync_status = SyncStatus::Syncing {
             pushed: 0,
@@ -616,15 +705,63 @@ impl HesabixDesktopApp {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = (|| -> Result<hesabix_sync::engine::SyncCycleReport, String> {
-                let client =
-                    HttpSyncClient::new(server_url.trim(), SecretString::from(token.trim()))
-                        .map_err(|e| e.to_string())?;
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(run_sync_cycle(&vault, &client))
-                    .map_err(|e| e.to_string())
+                let meta = local_repo::get_sync_meta(&vault).ok();
+                let mut active_tok = token;
+                if active_tok.is_empty() {
+                    let rt_saved = ca::get_setting(&vault, "auth_refresh_token")
+                        .map_err(|e| e.to_string())?
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| "session expired; please sign in again".to_owned())?;
+                    let dev_id = meta
+                        .as_ref()
+                        .map(|m| m.device_id)
+                        .unwrap_or_else(DeviceId::new_v7);
+                    let pair = rt
+                        .block_on(refresh_remote(&server_url, &rt_saved, dev_id))
+                        .map_err(|e| e.to_string())?;
+                    let _ = ca::set_setting(&vault, "auth_access_token", &pair.access_token);
+                    let _ = ca::set_setting(&vault, "auth_refresh_token", &pair.refresh_token);
+                    active_tok = pair.access_token;
+                }
+                let make_client = |tok: &str| -> Result<HttpSyncClient, String> {
+                    let mut c = HttpSyncClient::new(server_url.trim(), SecretString::from(tok))
+                        .map_err(|e| e.to_string())?;
+                    if let Some(ref m) = meta {
+                        c = c.with_device_info(
+                            m.device_id,
+                            std::env::consts::OS,
+                            m.device_short.clone(),
+                        );
+                    }
+                    Ok(c)
+                };
+                let client = make_client(&active_tok)?;
+                match rt.block_on(run_sync_cycle(&vault, &client)) {
+                    Ok(r) => Ok(r),
+                    Err(SyncError::AuthRequired) => {
+                        let rt_saved = ca::get_setting(&vault, "auth_refresh_token")
+                            .map_err(|e| e.to_string())?
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or_else(|| "session expired; please sign in again".to_owned())?;
+                        let dev_id = meta
+                            .as_ref()
+                            .map(|m| m.device_id)
+                            .unwrap_or_else(DeviceId::new_v7);
+                        let pair = rt
+                            .block_on(refresh_remote(&server_url, &rt_saved, dev_id))
+                            .map_err(|e| e.to_string())?;
+                        let _ = ca::set_setting(&vault, "auth_access_token", &pair.access_token);
+                        let _ = ca::set_setting(&vault, "auth_refresh_token", &pair.refresh_token);
+                        let retry_client = make_client(&pair.access_token)?;
+                        rt.block_on(run_sync_cycle(&vault, &retry_client))
+                            .map_err(|e| e.to_string())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
             })();
             let _ = tx.send(outcome);
         });
@@ -665,6 +802,449 @@ impl HesabixDesktopApp {
                             pending_ops: pending,
                         };
                         app.session.status_message = format!("Sync offline/error: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn server_login(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.session.vault.clone() else {
+            self.session.status_message = self
+                .text(
+                    "ابتدا خزانه رمزنگاری‌شده را باز کنید.",
+                    "Open the encrypted vault first.",
+                )
+                .to_owned();
+            cx.notify();
+            return;
+        };
+        let server_url = match normalize_custom_server_url(&self.server_url_input.read(cx).value())
+        {
+            Ok(u) => u,
+            Err(e) => {
+                self.session.status_message = e;
+                cx.notify();
+                return;
+            }
+        };
+        let identifier = self.login_email_input.read(cx).value().to_string();
+        let password = self.login_password_input.read(cx).value().to_string();
+        if identifier.trim().is_empty() || password.is_empty() {
+            self.session.status_message = self
+                .text(
+                    "ایمیل/موبایل و رمز عبور الزامی است.",
+                    "Email/mobile and password are required.",
+                )
+                .to_owned();
+            cx.notify();
+            return;
+        }
+        let dev_id = local_repo::get_sync_meta(&vault)
+            .map(|m| m.device_id)
+            .unwrap_or_else(|_| DeviceId::new_v7());
+        let url_bg = server_url.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = (|| -> Result<String, String> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let pair = rt
+                    .block_on(login_remote(&url_bg, &identifier, &password, dev_id))
+                    .map_err(|e| e.to_string())?;
+                let tok = SecretString::from(pair.access_token.clone());
+                if let Ok(bizs) = rt.block_on(list_remote_businesses(&url_bg, &tok))
+                    && let Some(first) = bizs.first()
+                {
+                    let _ = local_repo::update_sync_business_id(&vault, first.id);
+                }
+                let email = pair
+                    .user
+                    .email
+                    .as_deref()
+                    .or(pair.user.mobile.as_deref())
+                    .unwrap_or(identifier.trim())
+                    .to_owned();
+                let _ = ca::set_setting(&vault, "custom_server_url", &url_bg);
+                let _ = ca::set_setting(&vault, "auth_access_token", &pair.access_token);
+                let _ = ca::set_setting(&vault, "auth_refresh_token", &pair.refresh_token);
+                let _ = ca::set_setting(&vault, "auth_user_email", &email);
+                Ok(email)
+            })();
+            let _ = tx.send(out);
+        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { rx.recv().map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(email)) => {
+                        app.client_config.server_url = server_url;
+                        let _ = save_client_config(&app.session.base_dir, &app.client_config);
+                        app.server_logged_in = true;
+                        app.server_user_email = Some(email.clone());
+                        app.session.status_message = format!("Signed in (encrypted 30d): {email}");
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        app.session.status_message = format!("Server login failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn server_logout(&mut self, cx: &mut Context<Self>) {
+        if let Some(vault) = self.session.vault.clone() {
+            let raw_url = self.server_url_input.read(cx).value().to_string();
+            if let Ok(norm_url) = normalize_custom_server_url(&raw_url)
+                && let Ok(Some(tok)) = ca::get_setting(&vault, "auth_access_token")
+                && !tok.trim().is_empty()
+            {
+                std::thread::spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        let _ = rt.block_on(logout_remote(&norm_url, &SecretString::from(tok)));
+                    }
+                });
+            }
+            let _ = ca::delete_setting(&vault, "auth_access_token");
+            let _ = ca::delete_setting(&vault, "auth_refresh_token");
+            let _ = ca::delete_setting(&vault, "auth_user_email");
+        }
+        self.server_logged_in = false;
+        self.server_user_email = None;
+        self.session.status_message = self
+            .text(
+                "نشست سرور بسته شد (اطلاعات آفلاین حفظ شد).",
+                "Signed out from server (local data kept).",
+            )
+            .to_owned();
+        cx.notify();
+    }
+
+    fn save_server_url(&mut self, cx: &mut Context<Self>) {
+        let raw = self.server_url_input.read(cx).value().to_string();
+        let normalized = if raw.trim().is_empty() {
+            String::new()
+        } else {
+            match normalize_custom_server_url(&raw) {
+                Ok(u) => u,
+                Err(e) => {
+                    self.session.status_message = e;
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        self.client_config.server_url = normalized.clone();
+        match save_client_config(&self.session.base_dir, &self.client_config) {
+            Ok(()) => {
+                if let Some(ref vault) = self.session.vault {
+                    let _ = ca::set_setting(vault, "custom_server_url", &normalized);
+                }
+                self.session.status_message = self
+                    .text("آدرس سرور ذخیره شد.", "Custom server URL saved.")
+                    .to_owned();
+            }
+            Err(e) => self.session.status_message = e,
+        }
+        cx.notify();
+    }
+
+    fn save_brand_locally(&mut self, clear_logo: bool, cx: &mut Context<Self>) {
+        let raw_name = self.brand_name_input.read(cx).value().to_string();
+        let clean_name = match validate_brand_name(&raw_name) {
+            Ok(n) => n,
+            Err(e) => {
+                self.session.status_message = e.to_owned();
+                cx.notify();
+                return;
+            }
+        };
+        self.client_config.brand_name = clean_name.clone();
+        if clear_logo {
+            self.client_config.logo_mime = None;
+            self.client_config.logo_base64 = None;
+        } else {
+            let raw_path = self.logo_path_input.read(cx).value().to_string();
+            if !raw_path.trim().is_empty() {
+                match load_logo_file(std::path::Path::new(raw_path.trim())) {
+                    Ok((mime, b64)) => {
+                        self.client_config.logo_mime = Some(mime);
+                        self.client_config.logo_base64 = Some(b64);
+                    }
+                    Err(e) => {
+                        self.session.status_message = e;
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        self.brand_logo = build_brand_image(&self.client_config);
+        match save_client_config(&self.session.base_dir, &self.client_config) {
+            Ok(()) => {
+                if let Some(ref vault) = self.session.vault {
+                    let _ = ca::set_setting(vault, "brand_name", &clean_name);
+                    match (
+                        &self.client_config.logo_mime,
+                        &self.client_config.logo_base64,
+                    ) {
+                        (Some(m), Some(b)) => {
+                            let _ = ca::set_setting(vault, "brand_logo_mime", m);
+                            let _ = ca::set_setting(vault, "brand_logo_base64", b);
+                        }
+                        _ => {
+                            let _ = ca::delete_setting(vault, "brand_logo_mime");
+                            let _ = ca::delete_setting(vault, "brand_logo_base64");
+                        }
+                    }
+                }
+                self.session.status_message = self
+                    .text("برند با موفقیت ذخیره شد.", "Branding saved locally.")
+                    .to_owned();
+            }
+            Err(e) => self.session.status_message = e,
+        }
+        cx.notify();
+    }
+
+    fn fetch_brand_from_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server_url = match normalize_custom_server_url(&self.server_url_input.read(cx).value())
+        {
+            Ok(u) => u,
+            Err(e) => {
+                self.session.status_message = e;
+                cx.notify();
+                return;
+            }
+        };
+        let token_raw = self.token_input.read(cx).value().to_string();
+        let biz_opt = self
+            .session
+            .vault
+            .as_ref()
+            .and_then(|v| local_repo::get_sync_meta(v).ok())
+            .map(|m| m.business_id);
+        let url_bg = server_url.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let tok = (!token_raw.trim().is_empty()).then(|| SecretString::from(token_raw.trim()));
+            let out = (|| -> Result<hesabix_proto::branding::BrandingDto, String> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                rt.block_on(fetch_remote_branding(&url_bg, tok.as_ref(), biz_opt))
+                    .map_err(|e| e.to_string())
+            })();
+            let _ = tx.send(out);
+        });
+        let _window_handle = window.window_handle();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { rx.recv().map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match res {
+                    Ok(Ok(dto)) => {
+                        app.client_config.server_url = server_url.clone();
+                        app.client_config.brand_name = dto.brand_name.clone();
+                        app.client_config.logo_mime = dto.logo_mime.clone();
+                        app.client_config.logo_base64 = dto.logo_base64.clone();
+                        app.brand_logo = build_brand_image(&app.client_config);
+                        app.brand_name_input
+                            .update(cx, |s, cx| s.set_value(dto.brand_name.clone(), window, cx));
+                        let _ = save_client_config(&app.session.base_dir, &app.client_config);
+                        if let Some(ref vault) = app.session.vault {
+                            let _ = ca::set_setting(vault, "custom_server_url", &server_url);
+                            let _ = ca::set_setting(vault, "brand_name", &dto.brand_name);
+                            match (&dto.logo_mime, &dto.logo_base64) {
+                                (Some(m), Some(b)) => {
+                                    let _ = ca::set_setting(vault, "brand_logo_mime", m);
+                                    let _ = ca::set_setting(vault, "brand_logo_base64", b);
+                                }
+                                _ => {
+                                    let _ = ca::delete_setting(vault, "brand_logo_mime");
+                                    let _ = ca::delete_setting(vault, "brand_logo_base64");
+                                }
+                            }
+                        }
+                        app.session.status_message = format!("Brand loaded: {}", dto.brand_name);
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        app.session.status_message = format!("Brand fetch failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn push_brand_to_server(&mut self, cx: &mut Context<Self>) {
+        let server_url = match normalize_custom_server_url(&self.server_url_input.read(cx).value())
+        {
+            Ok(u) => u,
+            Err(e) => {
+                self.session.status_message = e;
+                cx.notify();
+                return;
+            }
+        };
+        let typed_token = self.token_input.read(cx).value().to_string();
+        let vault_opt = self.session.vault.clone();
+        let token_raw = if !typed_token.trim().is_empty() {
+            typed_token.trim().to_owned()
+        } else if let Some(ref v) = vault_opt {
+            ca::get_setting(v, "auth_access_token")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let has_refresh = vault_opt
+            .as_ref()
+            .and_then(|v| ca::get_setting(v, "auth_refresh_token").ok().flatten())
+            .is_some_and(|s| !s.trim().is_empty());
+        if token_raw.is_empty() && !has_refresh {
+            self.session.status_message = self
+                .text(
+                    "ابتدا وارد حساب سرور شوید یا توکن دستی وارد کنید.",
+                    "Sign in to the server or enter a manual access token first.",
+                )
+                .to_owned();
+            cx.notify();
+            return;
+        }
+        let clean_name = match validate_brand_name(&self.brand_name_input.read(cx).value()) {
+            Ok(n) => n,
+            Err(e) => {
+                self.session.status_message = e.to_owned();
+                cx.notify();
+                return;
+            }
+        };
+        let raw_path = self.logo_path_input.read(cx).value().to_string();
+        let (logo_mime, logo_base64) = if !raw_path.trim().is_empty() {
+            match load_logo_file(std::path::Path::new(raw_path.trim())) {
+                Ok((m, b)) => (Some(m), Some(b)),
+                Err(e) => {
+                    self.session.status_message = e;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            (
+                self.client_config.logo_mime.clone(),
+                self.client_config.logo_base64.clone(),
+            )
+        };
+        let biz_id = self
+            .session
+            .vault
+            .as_ref()
+            .and_then(|v| local_repo::get_sync_meta(v).ok())
+            .map(|m| m.business_id)
+            .unwrap_or_else(|| BusinessId::from_uuid(uuid::Uuid::nil()));
+        let req = UpdateBrandingRequest {
+            brand_name: clean_name,
+            logo_mime,
+            logo_base64,
+            clear_logo: false,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = (|| -> Result<hesabix_proto::branding::BrandingDto, String> {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let mut active_tok = token_raw;
+                if active_tok.is_empty()
+                    && let Some(ref v) = vault_opt
+                    && let Ok(Some(rt_saved)) = ca::get_setting(v, "auth_refresh_token")
+                {
+                    let dev_id = local_repo::get_sync_meta(v)
+                        .map(|m| m.device_id)
+                        .unwrap_or_else(|_| DeviceId::new_v7());
+                    let pair = rt
+                        .block_on(refresh_remote(&server_url, &rt_saved, dev_id))
+                        .map_err(|e| e.to_string())?;
+                    let _ = ca::set_setting(v, "auth_access_token", &pair.access_token);
+                    let _ = ca::set_setting(v, "auth_refresh_token", &pair.refresh_token);
+                    active_tok = pair.access_token;
+                }
+                match rt.block_on(push_remote_branding(
+                    &server_url,
+                    &SecretString::from(active_tok),
+                    biz_id,
+                    &req,
+                    true,
+                )) {
+                    Ok(dto) => Ok(dto),
+                    Err(SyncError::AuthRequired) => {
+                        let Some(ref v) = vault_opt else {
+                            return Err("session expired".to_owned());
+                        };
+                        let rt_saved = ca::get_setting(v, "auth_refresh_token")
+                            .map_err(|e| e.to_string())?
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or_else(|| "session expired".to_owned())?;
+                        let dev_id = local_repo::get_sync_meta(v)
+                            .map(|m| m.device_id)
+                            .unwrap_or_else(|_| DeviceId::new_v7());
+                        let pair = rt
+                            .block_on(refresh_remote(&server_url, &rt_saved, dev_id))
+                            .map_err(|e| e.to_string())?;
+                        let _ = ca::set_setting(v, "auth_access_token", &pair.access_token);
+                        let _ = ca::set_setting(v, "auth_refresh_token", &pair.refresh_token);
+                        rt.block_on(push_remote_branding(
+                            &server_url,
+                            &SecretString::from(pair.access_token),
+                            biz_id,
+                            &req,
+                            true,
+                        ))
+                        .map_err(|e| e.to_string())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            })();
+            let _ = tx.send(out);
+        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { rx.recv().map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(dto)) => {
+                        app.client_config.brand_name = dto.brand_name.clone();
+                        app.client_config.logo_mime = dto.logo_mime.clone();
+                        app.client_config.logo_base64 = dto.logo_base64.clone();
+                        app.brand_logo = build_brand_image(&app.client_config);
+                        let _ = save_client_config(&app.session.base_dir, &app.client_config);
+                        app.session.status_message =
+                            format!("Brand pushed to server: {}", dto.brand_name);
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        app.session.status_message = format!("Brand push failed: {e}");
                     }
                 }
                 cx.notify();
@@ -1107,17 +1687,108 @@ impl HesabixDesktopApp {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .max_w(px(620.0))
+                .max_w(px(660.0))
                 .child(div().text_xl().child(self.text(
-                    "تنظیمات سرور و همگام‌سازی HTTPS",
-                    "Server Settings & HTTPS Delta Sync",
+                    "تنظیمات سرور اختصاصی، برند و همگام‌سازی",
+                    "Custom Server URL, Branding & HTTPS Delta Sync",
                 )))
                 .child(Input::new(&self.server_url_input))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-server-url")
+                                .outline()
+                                .label(self.text("ذخیره آدرس سرور", "Save Server URL"))
+                                .on_click(cx.listener(|this, _, _, cx| this.save_server_url(cx))),
+                        )
+                        .child(
+                            Button::new("fetch-brand-server")
+                                .outline()
+                                .label(self.text("دریافت برند از سرور", "Fetch Brand from Server"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.fetch_brand_from_server(window, cx)
+                                })),
+                        ),
+                )
+                .when(self.server_logged_in, |d| {
+                    let who = self
+                        .server_user_email
+                        .clone()
+                        .unwrap_or_else(|| "server".to_owned());
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(format!(
+                                "{}: {who} (SQLCipher 30d)",
+                                self.text("متصل با", "Signed in")
+                            ))
+                            .child(
+                                Button::new("server-logout-btn")
+                                    .outline()
+                                    .label(self.text("خروج از سرور", "Sign Out"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.server_logout(cx))),
+                            ),
+                    )
+                })
+                .when(!self.server_logged_in, |d| {
+                    d.child(Input::new(&self.login_email_input))
+                        .child(Input::new(&self.login_password_input))
+                        .child(
+                            Button::new("server-login-btn")
+                                .outline()
+                                .label(self.text(
+                                    "ورود و ذخیره امن نشست (۳۰ روز)",
+                                    "Sign In & Save Encrypted Session (30d)",
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| this.server_login(cx))),
+                        )
+                })
                 .child(Input::new(&self.token_input))
                 .child(
                     Button::new("sync-now-settings")
                         .label(self.text("همگام‌سازی فوری", "Trigger Sync Cycle"))
                         .on_click(cx.listener(|this, _, _, cx| this.trigger_sync(cx))),
+                )
+                .child(div().pt_3().text_lg().child(self.text(
+                    "برندینگ (نام و لوگوی برنامه)",
+                    "White-Label Branding (Name & Logo)",
+                )))
+                .child(Input::new(&self.brand_name_input))
+                .child(Input::new(&self.logo_path_input))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-brand-local")
+                                .label(self.text("ذخیره برند محلی", "Save Brand Locally"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.save_brand_locally(false, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("clear-brand-logo")
+                                .outline()
+                                .label(self.text("حذف لوگو", "Clear Logo"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.save_brand_locally(true, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("push-brand-server")
+                                .outline()
+                                .label(self.text("ارسال برند به سرور", "Push Brand to Server"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.push_brand_to_server(cx)),
+                                ),
+                        ),
                 )
                 .into_any_element(),
             other => {
@@ -1151,6 +1822,15 @@ impl Render for HesabixDesktopApp {
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
 
+        let display_brand = if self.client_config.brand_name.is_empty()
+            || self.client_config.brand_name == DEFAULT_BRAND_NAME
+        {
+            MessageKey::AppTitle.text(locale).to_owned()
+        } else {
+            self.client_config.brand_name.clone()
+        };
+        let brand_logo = self.brand_logo.clone();
+
         if self.session.pin_locked && self.session.pin_hash.is_some() {
             return div()
                 .flex()
@@ -1162,11 +1842,14 @@ impl Render for HesabixDesktopApp {
                 .bg(bg)
                 .text_color(fg)
                 .font_family(APP_FONT_FAMILY)
+                .when_some(brand_logo.clone(), |d, logo| {
+                    d.child(img(logo).w(px(56.0)).h(px(56.0)).rounded_lg())
+                })
                 .child(
                     div()
                         .text_2xl()
                         .font_family(APP_FONT_FAMILY_SEMIBOLD)
-                        .child(MessageKey::AppTitle.text(locale)),
+                        .child(display_brand.clone()),
                 )
                 .child(div().w(px(320.0)).child(Input::new(&self.pin_unlock_input)))
                 .child(
@@ -1191,11 +1874,20 @@ impl Render for HesabixDesktopApp {
             .bg(rgb(0x0f172a))
             .child(
                 div()
-                    .text_lg()
-                    .font_family(APP_FONT_FAMILY_SEMIBOLD)
-                    .text_color(rgb(0x14b8a6))
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .pb_2()
-                    .child(MessageKey::AppTitle.text(locale)),
+                    .when_some(brand_logo, |d, logo| {
+                        d.child(img(logo).w(px(36.0)).h(px(36.0)).rounded_md())
+                    })
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_family(APP_FONT_FAMILY_SEMIBOLD)
+                            .text_color(rgb(0x14b8a6))
+                            .child(display_brand),
+                    ),
             )
             .child(
                 Button::new("nav-auth")

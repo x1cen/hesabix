@@ -97,6 +97,7 @@ pub async fn apply_push_batch(
         outcomes,
         server_time: now,
         head_seq,
+        last_sync_at: None,
     })
 }
 

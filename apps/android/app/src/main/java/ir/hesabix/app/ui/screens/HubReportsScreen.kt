@@ -1,5 +1,10 @@
 package ir.hesabix.app.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MenuBook
@@ -72,6 +78,8 @@ import ir.hesabix.app.bridge.BridgeResult
 import ir.hesabix.app.bridge.FinancialReportsSnapshot
 import ir.hesabix.app.bridge.FullDashboard
 import ir.hesabix.app.bridge.HesabixNativeBridge
+import ir.hesabix.app.bridge.ServerSyncClientsResult
+import ir.hesabix.app.ui.components.BrandLogoBadge
 import ir.hesabix.app.ui.components.EmptyStateView
 import ir.hesabix.app.ui.components.MetricTile
 import ir.hesabix.app.ui.components.SectionHeader
@@ -81,7 +89,9 @@ import ir.hesabix.app.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
+import kotlin.math.max
 
 @Composable
 fun HubReportsScreen(
@@ -94,8 +104,12 @@ fun HubReportsScreen(
     syncServerUrl: String,
     syncBearerToken: String,
     isSyncing: Boolean,
+    brandName: String,
+    brandLogoMime: String,
+    brandLogoBase64: String,
     onSyncServerUrlChange: (String) -> Unit,
     onSyncBearerTokenChange: (String) -> Unit,
+    onBrandingChanged: (brandName: String, logoMime: String?, logoBase64: String?, serverUrl: String?) -> Unit,
     onManualSync: () -> Unit,
     initialSection: String = "hub",
     onSectionConsumed: () -> Unit,
@@ -256,6 +270,9 @@ fun HubReportsScreen(
                 syncing = isSyncing,
                 onServerUrlChange = onSyncServerUrlChange,
                 onBearerTokenChange = onSyncBearerTokenChange,
+                onBrandingFetched = { newName, newMime, newBase64, newUrl ->
+                    onBrandingChanged(newName, newMime, newBase64, newUrl)
+                },
                 onSyncNow = onManualSync,
                 onRefresh = onRefresh,
                 onMessage = onMessage,
@@ -267,6 +284,12 @@ fun HubReportsScreen(
                 canBiometric = canBiometric,
                 dashboard = dashboard,
                 vaultBaseDir = vaultBaseDir,
+                brandName = brandName,
+                brandLogoMime = brandLogoMime,
+                brandLogoBase64 = brandLogoBase64,
+                syncServerUrl = syncServerUrl,
+                syncBearerToken = syncBearerToken,
+                onBrandingChanged = onBrandingChanged,
                 onToggleTheme = onToggleTheme,
                 onToggleLang = onToggleLang,
                 onToggleUnit = onToggleUnit,
@@ -672,6 +695,7 @@ private fun SyncSubScreen(
     syncing: Boolean,
     onServerUrlChange: (String) -> Unit,
     onBearerTokenChange: (String) -> Unit,
+    onBrandingFetched: (brandName: String, logoMime: String?, logoBase64: String?, serverUrl: String) -> Unit,
     onSyncNow: () -> Unit,
     onRefresh: () -> Unit,
     onMessage: (String) -> Unit,
@@ -679,6 +703,13 @@ private fun SyncSubScreen(
     val sem = LocalHesabixColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var fetchingBrand by remember { mutableStateOf(false) }
+    var loadingClients by remember { mutableStateOf(false) }
+    var loggingIn by remember { mutableStateOf(false) }
+    var loginIdentifier by remember { mutableStateOf("") }
+    var loginPassword by remember { mutableStateOf("") }
+    var serverSyncStatus by remember { mutableStateOf<ServerSyncClientsResult?>(null) }
+    val hasAuth = bearerToken.isNotBlank() || dashboard.serverLoggedIn
     fun t(fa: String, en: String): String = if (isPersian) fa else en
 
     LazyColumn(
@@ -696,19 +727,200 @@ private fun SyncSubScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(t("اتصال به سرور حسابیکس", "Connect to Hesabix Server"), style = MaterialTheme.typography.titleSmall)
                     OutlinedTextField(value = serverUrl, onValueChange = onServerUrlChange, label = { Text(t("آدرس سرور (https://...)", "Server URL (https://...)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = bearerToken, onValueChange = onBearerTokenChange, label = { Text(t("توکن دسترسی (در حافظه)", "Bearer Token (in-memory only)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(
+                        onClick = {
+                            if (serverUrl.isBlank()) return@OutlinedButton
+                            fetchingBrand = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.fetchRemoteBranding(
+                                        serverUrl.trim(),
+                                        bearerToken.trim().ifBlank { null },
+                                    )
+                                }
+                                fetchingBrand = false
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        onBrandingFetched(
+                                            res.data.brandName,
+                                            res.data.logoMime,
+                                            res.data.logoBase64,
+                                            res.data.serverUrl,
+                                        )
+                                        onMessage(
+                                            t(
+                                                "آدرس ذخیره و برند «${res.data.brandName}» دریافت شد.",
+                                                "Server saved & brand '${res.data.brandName}' loaded.",
+                                            ),
+                                        )
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = !fetchingBrand && serverUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (fetchingBrand) {
+                                t("در حال دریافت برند…", "Fetching brand…")
+                            } else {
+                                t("ذخیره آدرس و دریافت برند", "Save URL & Fetch Brand")
+                            },
+                        )
+                    }
+                    if (dashboard.serverLoggedIn) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = sem.positiveContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    t(
+                                        "متصل با: ${dashboard.serverUserEmail ?: "حساب سرور"} (ذخیرهٔ رمزنگاری‌شده)",
+                                        "Signed in: ${dashboard.serverUserEmail ?: "server account"} (encrypted)",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = sem.positive,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                HesabixNativeBridge.serverLogout(serverUrl.trim())
+                                            }
+                                            onBearerTokenChange("")
+                                            onMessage(t("نشست سرور بسته شد (اطلاعات آفلاین حفظ شد).", "Signed out from server (local data kept)."))
+                                            onRefresh()
+                                        }
+                                    },
+                                ) {
+                                    Text(t("خروج سرور", "Sign Out"), color = sem.negative)
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = loginIdentifier,
+                            onValueChange = { loginIdentifier = it },
+                            label = { Text(t("ایمیل یا موبایل", "Email or Mobile")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = loginPassword,
+                            onValueChange = { loginPassword = it },
+                            label = { Text(t("رمز عبور حساب سرور", "Server Password")) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                if (serverUrl.isBlank() || loginIdentifier.isBlank() || loginPassword.isBlank()) return@Button
+                                loggingIn = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        HesabixNativeBridge.serverLogin(
+                                            serverUrl.trim(),
+                                            loginIdentifier.trim(),
+                                            loginPassword,
+                                        )
+                                    }
+                                    loggingIn = false
+                                    when (res) {
+                                        is BridgeResult.Ok -> {
+                                            loginPassword = ""
+                                            onMessage(t("وارد شدید — نشست تا ۳۰ روز در خزانه رمزنگاری‌شده حفظ می‌شود.", "Signed in — session saved encrypted in SQLCipher (30d refresh)."))
+                                            onRefresh()
+                                        }
+                                        is BridgeResult.Err -> onMessage(res.message)
+                                    }
+                                }
+                            },
+                            enabled = !loggingIn && serverUrl.isNotBlank() && loginIdentifier.isNotBlank() && loginPassword.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (loggingIn) t("در حال ورود…", "Signing in…") else t("ورود و ذخیره امن در خزانه", "Sign In & Save Securely"))
+                        }
+                    }
+                    OutlinedTextField(value = bearerToken, onValueChange = onBearerTokenChange, label = { Text(t("توکن دستی (اختیاری)", "Manual Bearer Token (optional)")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(
                         onClick = onSyncNow,
-                        enabled = !syncing && serverUrl.isNotBlank() && bearerToken.isNotBlank(),
+                        enabled = !syncing && serverUrl.isNotBlank() && hasAuth,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (syncing) t("در حال همگام‌سازی…", "Syncing…") else t("همگام‌سازی الان", "Sync Now"))
                     }
                     Text(
-                        t("پس از وارد کردن آدرس سرور و توکن، همگام‌سازی در طول نشست به‌صورت خودکار پس از ثبت سند و هنگام اتصال مجدد اینترنت انجام می‌شود. توکن فقط در حافظه RAM می‌ماند.", "Once entered, auto-sync runs on reconnect and after local writes for this session. Token stays strictly in RAM."),
+                        t("توکن‌های نشست به‌صورت رمزنگاری‌شده داخل خزانه AES-256 SQLCipher ذخیره می‌شوند (نه SharedPreferences) و تا ۳۰ روز به‌طور خودکار تمدید می‌گردند.", "Session tokens are encrypted inside your AES-256 SQLCipher vault (never SharedPreferences) and auto-refresh for 30 days until explicit sign out."),
                         style = MaterialTheme.typography.labelSmall,
                         color = sem.textMuted,
                     )
+                    HorizontalDivider(color = sem.cardBorder)
+                    Text(
+                        t("آخرین سینک محلی: ${dashboard.lastSyncAt ?: "—"}", "Local last sync: ${dashboard.lastSyncAt ?: "—"}"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.textMuted,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (serverUrl.isBlank() || !hasAuth) return@OutlinedButton
+                            loadingClients = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.fetchSyncClients(serverUrl.trim(), bearerToken.trim())
+                                }
+                                loadingClients = false
+                                when (res) {
+                                    is BridgeResult.Ok -> serverSyncStatus = res.data
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = !loadingClients && serverUrl.isNotBlank() && hasAuth,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (loadingClients) {
+                                t("در حال بررسی سرور…", "Checking server…")
+                            } else {
+                                t("وضعیت آخرین سینک روی سرور", "Check Server Sync Status")
+                            },
+                        )
+                    }
+                    serverSyncStatus?.let { status ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = sem.cardElevated,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    t(
+                                        "این دستگاه (${status.currentDeviceId.take(8)}): ${status.myStatus?.lastSyncAt ?: "ثبت نشده"}",
+                                        "This device (${status.currentDeviceId.take(8)}): ${status.myStatus?.lastSyncAt ?: "never synced"}",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                status.clients.forEach { c ->
+                                    Text(
+                                        "• ${(c.clientName ?: c.deviceId.take(8))} (${c.platform ?: "unknown"}) — ${c.lastSyncAt} | lag=${c.lagEvents}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = sem.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -772,6 +984,12 @@ private fun SettingsSubScreen(
     canBiometric: Boolean,
     dashboard: FullDashboard,
     vaultBaseDir: String,
+    brandName: String,
+    brandLogoMime: String,
+    brandLogoBase64: String,
+    syncServerUrl: String,
+    syncBearerToken: String,
+    onBrandingChanged: (brandName: String, logoMime: String?, logoBase64: String?, serverUrl: String?) -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLang: () -> Unit,
     onToggleUnit: () -> Unit,
@@ -780,14 +998,68 @@ private fun SettingsSubScreen(
     onLoggedOut: () -> Unit,
 ) {
     val sem = LocalHesabixColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun t(fa: String, en: String): String = if (isPersian) fa else en
 
     var bName by remember(dashboard.businessName) { mutableStateOf(dashboard.businessName) }
+    var editBrandName by remember(brandName) { mutableStateOf(brandName.ifBlank { dashboard.businessName }) }
+    var editLogoMime by remember(brandLogoMime) { mutableStateOf(brandLogoMime.ifBlank { null }) }
+    var editLogoBase64 by remember(brandLogoBase64) { mutableStateOf(brandLogoBase64.ifBlank { null }) }
+    var clearLogoPending by remember { mutableStateOf(false) }
+    var pushInstanceWide by remember { mutableStateOf(false) }
+    var savingBrandRemote by remember { mutableStateOf(false) }
     var defVat by remember(dashboard.defaultVat) { mutableStateOf(dashboard.defaultVat) }
     var newPin by remember { mutableStateOf("") }
     var slots by remember { mutableStateOf<List<String>>(emptyList()) }
     var showWipeWarning by remember { mutableStateOf<Long?>(null) }
+
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openInputStream(uri) ?: return@runCatching null
+                    val decoded = stream.use { BitmapFactory.decodeStream(it) } ?: return@runCatching null
+                    val maxDim = max(decoded.width, decoded.height)
+                    val scaled = if (maxDim > 512) {
+                        val ratio = 512.0 / maxDim.toDouble()
+                        Bitmap.createScaledBitmap(
+                            decoded,
+                            (decoded.width * ratio).toInt().coerceAtLeast(1),
+                            (decoded.height * ratio).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else {
+                        decoded
+                    }
+                    val pngOut = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+                    val pngBytes = pngOut.toByteArray()
+                    if (pngBytes.size in 1..262_144) {
+                        "image/png" to Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+                    } else {
+                        val jpgOut = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, jpgOut)
+                        val jpgBytes = jpgOut.toByteArray()
+                        if (jpgBytes.size in 1..262_144) {
+                            "image/jpeg" to Base64.encodeToString(jpgBytes, Base64.NO_WRAP)
+                        } else {
+                            null
+                        }
+                    }
+                }.getOrNull()
+            }
+            if (encoded != null) {
+                editLogoMime = encoded.first
+                editLogoBase64 = encoded.second
+                clearLogoPending = false
+                onMessage(t("لوگو انتخاب شد — برای اعمال، ذخیره را بزنید.", "Logo selected — tap Save to apply."))
+            } else {
+                onMessage(t("تصویر نامعتبر است یا حجم آن بیش از ۲۵۶ کیلوبایت شد.", "Invalid image (SVG unsupported) or exceeds 256 KiB."))
+            }
+        }
+    }
 
     LaunchedEffect(vaultBaseDir) {
         val res = withContext(Dispatchers.IO) { HesabixNativeBridge.listBusinessSlots(vaultBaseDir) }
@@ -799,6 +1071,123 @@ private fun SettingsSubScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "branding_settings") {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, sem.cardBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(t("تنظیمات برند (نام و لوگو)", "Branding (Name & Logo)"), style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BrandLogoBadge(
+                            logoBase64 = if (clearLogoPending) null else editLogoBase64,
+                            brandName = editBrandName.ifBlank { dashboard.businessName },
+                            size = 54.dp,
+                            cornerRadius = 14.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { logoPicker.launch("image/*") }) {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(t("انتخاب لوگو", "Pick Logo"))
+                                }
+                                if (!editLogoBase64.isNullOrBlank() && !clearLogoPending) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            editLogoMime = null
+                                            editLogoBase64 = null
+                                            clearLogoPending = true
+                                        },
+                                    ) {
+                                        Text(t("حذف لوگو", "Clear Logo"))
+                                    }
+                                }
+                            }
+                            Text(
+                                t("فقط PNG / JPEG / WebP (حداکثر ۲۵۶ کیلوبایت).", "PNG / JPEG / WebP only (max 256 KiB)."),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.textMuted,
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = editBrandName,
+                        onValueChange = { editBrandName = it },
+                        label = { Text(t("نام برند", "Brand Name")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val cleanName = editBrandName.trim()
+                            if (cleanName.isEmpty()) return@Button
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.updateBranding(
+                                        brandName = cleanName,
+                                        logoMime = if (clearLogoPending) null else editLogoMime,
+                                        logoBase64 = if (clearLogoPending) null else editLogoBase64,
+                                        clearLogo = clearLogoPending,
+                                    )
+                                }
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        val finalMime = if (clearLogoPending) null else editLogoMime
+                                        val finalB64 = if (clearLogoPending) null else editLogoBase64
+                                        onBrandingChanged(cleanName, finalMime, finalB64, null)
+                                        clearLogoPending = false
+                                        onMessage(t("برند به‌صورت محلی ذخیره شد.", "Branding saved locally."))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = editBrandName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(t("ذخیره محلی", "Save Locally"))
+                    }
+                    ToggleRow(
+                        t("اعمال به‌عنوان برند کل سرور (در غیر این صورت فقط کسب‌وکار)", "Apply as server-wide brand (vs business only)"),
+                        pushInstanceWide,
+                    ) { pushInstanceWide = !pushInstanceWide }
+                    OutlinedButton(
+                        onClick = {
+                            val cleanName = editBrandName.trim()
+                            if (cleanName.isEmpty() || syncServerUrl.isBlank() || (syncBearerToken.isBlank() && !dashboard.serverLoggedIn)) return@OutlinedButton
+                            savingBrandRemote = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    HesabixNativeBridge.pushRemoteBranding(
+                                        serverUrl = syncServerUrl.trim(),
+                                        accessToken = syncBearerToken.trim(),
+                                        brandName = cleanName,
+                                        logoMime = if (clearLogoPending) null else editLogoMime,
+                                        logoBase64 = if (clearLogoPending) null else editLogoBase64,
+                                        clearLogo = clearLogoPending,
+                                        instanceWide = pushInstanceWide,
+                                    )
+                                }
+                                savingBrandRemote = false
+                                when (res) {
+                                    is BridgeResult.Ok -> {
+                                        onBrandingChanged(res.data.brandName, res.data.logoMime, res.data.logoBase64, res.data.serverUrl)
+                                        clearLogoPending = false
+                                        onMessage(t("برند روی سرور ذخیره شد.", "Branding saved to server."))
+                                        onRefresh()
+                                    }
+                                    is BridgeResult.Err -> onMessage(res.message)
+                                }
+                            }
+                        },
+                        enabled = !savingBrandRemote && editBrandName.isNotBlank() && syncServerUrl.isNotBlank() && (syncBearerToken.isNotBlank() || dashboard.serverLoggedIn),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (savingBrandRemote) t("در حال ارسال…", "Saving…") else t("ذخیره روی سرور", "Save to Server"))
+                    }
+                }
+            }
+        }
+
         item(key = "biz_settings") {
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, sem.cardBorder), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

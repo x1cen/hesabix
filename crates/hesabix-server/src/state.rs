@@ -4,9 +4,31 @@ use hesabix_auth::JwtKeyRing;
 use hesabix_auth::firewall::FirewallState;
 use hesabix_db_pg::sqlx::PgPool;
 use hesabix_plugin_sdk::PluginManifest;
+use hesabix_proto::branding::DEFAULT_BRAND_NAME;
 use hesabix_proto::sync::SyncWakeHint;
 use std::sync::Arc;
 use tokio::sync::broadcast;
+
+/// Environment-supplied fallback white-label branding used when DB tables have no custom row.
+#[derive(Debug, Clone)]
+pub struct DefaultBranding {
+    /// Default brand display name.
+    pub brand_name: String,
+    /// Optional validated raster logo MIME type (`image/png`, `image/jpeg`, `image/webp`).
+    pub logo_mime: Option<String>,
+    /// Optional validated raster logo bytes.
+    pub logo_bytes: Option<Vec<u8>>,
+}
+
+impl Default for DefaultBranding {
+    fn default() -> Self {
+        Self {
+            brand_name: DEFAULT_BRAND_NAME.to_owned(),
+            logo_mime: None,
+            logo_bytes: None,
+        }
+    }
+}
 
 /// Thread-safe shared state passed to every route handler.
 #[derive(Clone)]
@@ -21,6 +43,8 @@ pub struct AppState {
     pub wake_tx: broadcast::Sender<SyncWakeHint>,
     /// Compiled plugin manifests registered in this server binary.
     pub plugins: Arc<Vec<PluginManifest>>,
+    /// Fallback instance branding sourced from environment variables.
+    pub default_branding: Arc<DefaultBranding>,
 }
 
 impl AppState {
@@ -34,7 +58,15 @@ impl AppState {
             firewall,
             wake_tx,
             plugins: Arc::new(Vec::new()),
+            default_branding: Arc::new(DefaultBranding::default()),
         }
+    }
+
+    /// Configures environment-supplied fallback white-label branding.
+    #[must_use]
+    pub fn with_default_branding(mut self, branding: DefaultBranding) -> Self {
+        self.default_branding = Arc::new(branding);
+        self
     }
 
     /// Broadcasts a lightweight wake hint without blocking if no SSE listeners exist.

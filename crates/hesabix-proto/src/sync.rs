@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use hesabix_core::hlc::Hlc;
-use hesabix_core::ids::{BusinessId, ConflictId, DeviceId, IdempotencyKey, OpId};
+use hesabix_core::ids::{BusinessId, ConflictId, DeviceId, IdempotencyKey, OpId, UserId};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -162,6 +162,9 @@ pub struct SyncPushResponse {
     pub server_time: DateTime<Utc>,
     /// Current highest `server_seq` for the business.
     pub head_seq: i64,
+    /// Server-recorded `last_sync_at` timestamp for this client device.
+    #[serde(default)]
+    pub last_sync_at: Option<DateTime<Utc>>,
 }
 
 /// Single event in the server `sync_changelog`.
@@ -196,6 +199,34 @@ pub struct SyncPullResponse {
     pub has_more: bool,
     /// Authoritative server UTC time.
     pub server_time: DateTime<Utc>,
+    /// Server-recorded `last_sync_at` timestamp for this client device.
+    #[serde(default)]
+    pub last_sync_at: Option<DateTime<Utc>>,
+}
+
+/// Authoritative server-side sync status for a connected client device.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SyncClientStatusDto {
+    /// Client device UUIDv7.
+    pub device_id: DeviceId,
+    /// Last authenticated user ID that synced from this device.
+    pub user_id: Option<UserId>,
+    /// Optional human-readable client name (e.g., device short code or label).
+    pub client_name: Option<String>,
+    /// Optional client platform (`android`, `linux`, `windows`, `macos`, `web`).
+    pub platform: Option<String>,
+    /// Authoritative server UTC timestamp of the client's most recent push/pull/bootstrap.
+    pub last_sync_at: DateTime<Utc>,
+    /// Most recent push timestamp (UTC).
+    pub last_push_at: Option<DateTime<Utc>>,
+    /// Most recent pull or bootstrap timestamp (UTC).
+    pub last_pull_at: Option<DateTime<Utc>>,
+    /// Highest changelog sequence synced by this device.
+    pub last_server_seq: i64,
+    /// Current business changelog head sequence on server.
+    pub head_seq: i64,
+    /// Number of changelog events this device is behind (`head_seq - last_server_seq`).
+    pub lag_events: i64,
 }
 
 /// Initial consistent snapshot response for a fresh device.

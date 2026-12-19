@@ -48,7 +48,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let firewall = Arc::new(FirewallState::new(cfg.trusted_proxy_cidrs, Vec::new()));
-    let state = AppState::new(pool, jwt, firewall);
+    let state = AppState::new(pool, jwt, firewall).with_default_branding(
+        hesabix_server::state::DefaultBranding {
+            brand_name: cfg.brand_name,
+            logo_mime: cfg.brand_logo_mime,
+            logo_bytes: cfg.brand_logo_bytes,
+        },
+    );
     let app = build_router(state, cfg.max_body_bytes);
 
     let listener = TcpListener::bind(cfg.bind_addr).await?;

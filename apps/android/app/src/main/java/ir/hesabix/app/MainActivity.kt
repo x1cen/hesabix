@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
@@ -18,13 +19,18 @@ import androidx.fragment.app.FragmentActivity
 import ir.hesabix.app.ui.HesabixApp
 
 /**
- * UI-only preferences persisted locally (never stores passphrases, PINs, or Bearer tokens).
+ * Non-secret UI & white-label connection preferences persisted locally.
+ * Never stores passphrases, PINs, or Bearer tokens.
  */
 data class UiPreferences(
     val isPersian: Boolean,
     val darkTheme: Boolean,
     val isToman: Boolean,
     val lastSlot: String,
+    val serverUrl: String = "",
+    val brandName: String = "",
+    val brandLogoMime: String = "",
+    val brandLogoBase64: String = "",
 )
 
 class MainActivity : FragmentActivity() {
@@ -50,12 +56,27 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val vaultDir = filesDir.resolve("hesabix-v2")
+        val vaultBaseDir = vaultDir.absolutePath
+        val logoFile = vaultDir.resolve(BRAND_LOGO_FILE)
+        val cachedLogoB64 = runCatching {
+            if (logoFile.isFile && logoFile.length() in 1L..MAX_BRAND_LOGO_BYTES) {
+                Base64.encodeToString(logoFile.readBytes(), Base64.NO_WRAP)
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val initialPrefs = UiPreferences(
             isPersian = prefs.getBoolean(KEY_IS_PERSIAN, true),
             darkTheme = prefs.getBoolean(KEY_DARK_THEME, true),
             isToman = prefs.getBoolean(KEY_IS_TOMAN, true),
             lastSlot = prefs.getString(KEY_LAST_SLOT, "default-business") ?: "default-business",
+            serverUrl = prefs.getString(KEY_SERVER_URL, "") ?: "",
+            brandName = prefs.getString(KEY_BRAND_NAME, "") ?: "",
+            brandLogoMime = prefs.getString(KEY_BRAND_LOGO_MIME, "") ?: "",
+            brandLogoBase64 = cachedLogoB64,
         )
 
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -65,8 +86,6 @@ class MainActivity : FragmentActivity() {
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         cm?.registerDefaultNetworkCallback(networkCallback)
 
-        val vaultBaseDir = filesDir.resolve("hesabix-v2").absolutePath
-
         setContent {
             HesabixApp(
                 vaultBaseDir = vaultBaseDir,
@@ -74,11 +93,25 @@ class MainActivity : FragmentActivity() {
                 reconnectSignal = reconnectSignal,
                 initialPrefs = initialPrefs,
                 onSavePrefs = { updated ->
+                    runCatching {
+                        if (updated.brandLogoBase64.isBlank()) {
+                            if (logoFile.exists()) logoFile.delete()
+                        } else {
+                            val bytes = Base64.decode(updated.brandLogoBase64, Base64.DEFAULT)
+                            if (bytes.size in 1..MAX_BRAND_LOGO_BYTES.toInt()) {
+                                vaultDir.mkdirs()
+                                logoFile.writeBytes(bytes)
+                            }
+                        }
+                    }
                     prefs.edit()
                         .putBoolean(KEY_IS_PERSIAN, updated.isPersian)
                         .putBoolean(KEY_DARK_THEME, updated.darkTheme)
                         .putBoolean(KEY_IS_TOMAN, updated.isToman)
                         .putString(KEY_LAST_SLOT, updated.lastSlot)
+                        .putString(KEY_SERVER_URL, updated.serverUrl)
+                        .putString(KEY_BRAND_NAME, updated.brandName)
+                        .putString(KEY_BRAND_LOGO_MIME, updated.brandLogoMime)
                         .apply()
                 },
                 canUseBiometric = ::isBiometricAvailable,
@@ -142,5 +175,10 @@ class MainActivity : FragmentActivity() {
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_IS_TOMAN = "is_toman"
         private const val KEY_LAST_SLOT = "last_slot"
+        private const val KEY_SERVER_URL = "custom_server_url"
+        private const val KEY_BRAND_NAME = "brand_name"
+        private const val KEY_BRAND_LOGO_MIME = "brand_logo_mime"
+        private const val BRAND_LOGO_FILE = "brand_logo.bin"
+        private const val MAX_BRAND_LOGO_BYTES = 262_144L
     }
 }

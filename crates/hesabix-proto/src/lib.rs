@@ -4,6 +4,7 @@
 
 pub mod accounting;
 pub mod auth;
+pub mod branding;
 pub mod envelope;
 pub mod i18n;
 pub mod payments;

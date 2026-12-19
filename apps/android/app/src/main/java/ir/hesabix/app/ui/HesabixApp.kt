@@ -55,6 +55,7 @@ import ir.hesabix.app.UiPreferences
 import ir.hesabix.app.bridge.BridgeResult
 import ir.hesabix.app.bridge.FullDashboard
 import ir.hesabix.app.bridge.HesabixNativeBridge
+import ir.hesabix.app.ui.components.BrandLogoBadge
 import ir.hesabix.app.ui.components.PinLockScreen
 import ir.hesabix.app.ui.components.StatusPill
 import ir.hesabix.app.ui.screens.ContactsInventoryScreen
@@ -115,8 +116,11 @@ fun HesabixApp(
     var pinLocked by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
-    // Session-scoped sync credentials kept strictly in RAM (never saved to disk/SharedPreferences).
-    var syncServerUrl by remember { mutableStateOf("") }
+    var syncServerUrl by remember { mutableStateOf(initialPrefs.serverUrl) }
+    var brandName by remember { mutableStateOf(initialPrefs.brandName) }
+    var brandLogoMime by remember { mutableStateOf(initialPrefs.brandLogoMime) }
+    var brandLogoBase64 by remember { mutableStateOf(initialPrefs.brandLogoBase64) }
+    // Session-scoped Bearer token kept strictly in RAM (never saved to disk).
     var syncBearerToken by remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -134,8 +138,22 @@ fun HesabixApp(
                 darkTheme = darkTheme,
                 isToman = isToman,
                 lastSlot = lastSlot,
+                serverUrl = syncServerUrl.trim(),
+                brandName = brandName.trim(),
+                brandLogoMime = brandLogoMime.trim(),
+                brandLogoBase64 = brandLogoBase64,
             ),
         )
+    }
+
+    fun applyBrandingState(newName: String, newMime: String?, newBase64: String?, newServerUrl: String? = null) {
+        brandName = newName.trim()
+        brandLogoMime = newMime?.trim().orEmpty()
+        brandLogoBase64 = newBase64?.trim().orEmpty()
+        if (newServerUrl != null) {
+            syncServerUrl = newServerUrl.trim()
+        }
+        persistPrefs()
     }
 
     fun refreshDashboard(allowAutoSync: Boolean = false) {
@@ -151,7 +169,7 @@ fun HesabixApp(
                         !isSyncing &&
                         data.pendingOps > 0L &&
                         syncServerUrl.isNotBlank() &&
-                        syncBearerToken.isNotBlank()
+                        (syncBearerToken.isNotBlank() || data.serverLoggedIn)
                     ) {
                         isSyncing = true
                         val sRes = withContext(Dispatchers.IO) {
@@ -180,9 +198,10 @@ fun HesabixApp(
     }
 
     fun runManualOrReconnectSync(silentWhenEmpty: Boolean) {
-        if (!isOnline || isSyncing || syncServerUrl.isBlank() || syncBearerToken.isBlank()) {
+        val hasSavedSession = dashboard?.serverLoggedIn == true
+        if (!isOnline || isSyncing || syncServerUrl.isBlank() || (syncBearerToken.isBlank() && !hasSavedSession)) {
             if (!silentWhenEmpty && syncServerUrl.isBlank()) {
-                showMessage(t("اتصال برقرار شد — برای همگام‌سازی خودکار، سرور و توکن را وارد کنید.", "Back online — configure server URL & token in Sync tab."))
+                showMessage(t("اتصال برقرار شد — برای همگام‌سازی خودکار، سرور و حساب کاربری را در تب سینک تنظیم کنید.", "Back online — configure server URL & sign in on Sync tab."))
             }
             return
         }
@@ -231,12 +250,32 @@ fun HesabixApp(
                             isPersian = isPersian,
                             vaultBaseDir = vaultBaseDir,
                             initialSlot = lastSlot,
+                            brandName = brandName,
+                            brandLogoBase64 = brandLogoBase64.ifBlank { null },
+                            serverUrl = syncServerUrl,
+                            onServerUrlChange = {
+                                syncServerUrl = it
+                                persistPrefs()
+                            },
+                            onBrandingFetched = { normalizedUrl, bName, bMime, bBase64 ->
+                                applyBrandingState(bName, bMime, bBase64, normalizedUrl)
+                            },
                             onToggleLang = {
                                 isPersian = !isPersian
                                 persistPrefs()
                             },
                             onVaultOpened = { dash, slot ->
                                 lastSlot = slot
+                                if (dash.brandName.isNotBlank() && brandName.isBlank()) {
+                                    brandName = dash.brandName
+                                }
+                                if (!dash.brandLogoBase64.isNullOrBlank() && brandLogoBase64.isBlank()) {
+                                    brandLogoMime = dash.brandLogoMime.orEmpty()
+                                    brandLogoBase64 = dash.brandLogoBase64
+                                }
+                                if (dash.customServerUrl.isNotBlank() && syncServerUrl.isBlank()) {
+                                    syncServerUrl = dash.customServerUrl
+                                }
                                 persistPrefs()
                                 dashboard = dash
                                 pinLocked = dash.pinSet && dash.pinLocked
@@ -300,28 +339,40 @@ fun HesabixApp(
                             containerColor = MaterialTheme.colorScheme.background,
                         ),
                         title = {
-                            Column {
-                                Text(
-                                    text = currentDash.businessName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            val headerTitle = brandName.ifBlank { currentDash.businessName }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BrandLogoBadge(
+                                    logoBase64 = brandLogoBase64.ifBlank { currentDash.brandLogoBase64 },
+                                    brandName = headerTitle,
+                                    size = 34.dp,
+                                    cornerRadius = 10.dp,
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
+                                Column {
                                     Text(
-                                        text = if (isPersian) Formatters.toPersianDigits(currentDash.jalaliToday) else currentDash.isoToday,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = sem.textMuted,
+                                        text = headerTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    StatusPill(
-                                        label = if (isOnline) t("آنلاین", "Online") else t("آفلاین", "Offline"),
-                                        containerColor = if (isOnline) sem.positiveContainer else sem.warningContainer,
-                                        contentColor = if (isOnline) sem.positive else sem.warning,
-                                        icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isPersian) Formatters.toPersianDigits(currentDash.jalaliToday) else currentDash.isoToday,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = sem.textMuted,
+                                        )
+                                        StatusPill(
+                                            label = if (isOnline) t("آنلاین", "Online") else t("آفلاین", "Offline"),
+                                            containerColor = if (isOnline) sem.positiveContainer else sem.warningContainer,
+                                            contentColor = if (isOnline) sem.positive else sem.warning,
+                                            icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -490,8 +541,17 @@ fun HesabixApp(
                                 syncServerUrl = syncServerUrl,
                                 syncBearerToken = syncBearerToken,
                                 isSyncing = isSyncing,
-                                onSyncServerUrlChange = { syncServerUrl = it },
+                                brandName = brandName.ifBlank { currentDash.brandName },
+                                brandLogoMime = brandLogoMime.ifBlank { currentDash.brandLogoMime.orEmpty() },
+                                brandLogoBase64 = brandLogoBase64.ifBlank { currentDash.brandLogoBase64.orEmpty() },
+                                onSyncServerUrlChange = {
+                                    syncServerUrl = it
+                                    persistPrefs()
+                                },
                                 onSyncBearerTokenChange = { syncBearerToken = it },
+                                onBrandingChanged = { newName, newMime, newBase64, newUrl ->
+                                    applyBrandingState(newName, newMime, newBase64, newUrl)
+                                },
                                 onManualSync = { runManualOrReconnectSync(silentWhenEmpty = false) },
                                 initialSection = hubInitialSection,
                                 onSectionConsumed = { hubInitialSection = "hub" },
@@ -510,7 +570,6 @@ fun HesabixApp(
                                 onRefresh = { refreshDashboard(allowAutoSync = true) },
                                 onMessage = ::showMessage,
                                 onLoggedOut = {
-                                    syncServerUrl = ""
                                     syncBearerToken = ""
                                     dashboard = null
                                     pinLocked = false

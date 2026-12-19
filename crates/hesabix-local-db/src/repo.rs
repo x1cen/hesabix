@@ -54,6 +54,20 @@ pub fn init_sync_meta(
     })
 }
 
+/// Updates the active remote `business_id` stored in `sync_meta`.
+pub fn update_sync_business_id(
+    vault: &LocalVault,
+    business_id: BusinessId,
+) -> Result<(), LocalDbError> {
+    vault.with_conn(|conn| {
+        conn.execute(
+            "UPDATE sync_meta SET business_id = ?1 WHERE id = 1",
+            params![business_id.to_string()],
+        )?;
+        Ok(())
+    })
+}
+
 /// Reads `sync_meta`.
 pub fn get_sync_meta(vault: &LocalVault) -> Result<LocalSyncMeta, LocalDbError> {
     vault.with_conn(|conn| {

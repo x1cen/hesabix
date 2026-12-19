@@ -156,6 +156,12 @@ data class ConflictItem(
 data class FullDashboard(
     val businessSlot: String,
     val businessName: String,
+    val brandName: String = "",
+    val brandLogoMime: String? = null,
+    val brandLogoBase64: String? = null,
+    val customServerUrl: String = "",
+    val serverLoggedIn: Boolean = false,
+    val serverUserEmail: String? = null,
     val currencyUnit: String,
     val defaultVat: String,
     val lastSyncAt: String?,
@@ -261,4 +267,28 @@ data class SyncSummary(
 data class LogoutCheckResult(
     val safe: Boolean,
     val pendingOps: Long,
+)
+
+data class RemoteBrandingResult(
+    val brandName: String,
+    val logoMime: String?,
+    val logoBase64: String?,
+    val serverUrl: String,
+)
+
+data class SyncClientStatusItem(
+    val deviceId: String,
+    val clientName: String?,
+    val platform: String?,
+    val lastSyncAt: String,
+    val lastPushAt: String?,
+    val lastPullAt: String?,
+    val lastServerSeq: Long,
+    val lagEvents: Long,
+)
+
+data class ServerSyncClientsResult(
+    val currentDeviceId: String,
+    val myStatus: SyncClientStatusItem?,
+    val clients: List<SyncClientStatusItem>,
 )

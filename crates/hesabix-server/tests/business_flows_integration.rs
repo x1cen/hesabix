@@ -119,6 +119,7 @@ async fn tax_calculate_endpoint_handles_all_modes_over_http()
 -> Result<(), Box<dyn std::error::Error>> {
     // Lazy pool connects only if used; /tax/calculate is stateless and never touches Postgres.
     let pool = hesabix_db_pg::sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
         .connect_lazy("postgres://hesabix_app:unused@127.0.0.1:5432/hesabix")?;
     let state = AppState::new(
         pool,
@@ -703,6 +704,64 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
     assert_eq!(st, StatusCode::OK, "sync push ok failed: {push_ok}");
     assert_eq!(push_ok["data"]["outcomes"][0]["status"], "acked");
     assert!(push_ok["data"]["outcomes"][0]["canonical_code"].is_string());
+    assert!(push_ok["data"]["last_sync_at"].is_string());
+
+    // 4d. Server-side per-client last_sync_at tracking across push, pull, and list endpoints.
+    let (st_pull, pull_resp) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v2/sync/pull?after_seq=0&limit=50&device_id={dev}"),
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_pull, StatusCode::OK, "sync pull failed: {pull_resp}");
+    assert!(pull_resp["data"]["last_sync_at"].is_string());
+
+    let (st_me, me_sync) = send_json(
+        &app,
+        "GET",
+        "/api/v2/sync/clients/me",
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_me, StatusCode::OK, "sync clients/me failed: {me_sync}");
+    assert_eq!(me_sync["data"]["device_id"], dev.to_string());
+    assert!(me_sync["data"]["last_sync_at"].is_string());
+    assert!(me_sync["data"]["last_push_at"].is_string());
+    assert!(me_sync["data"]["last_pull_at"].is_string());
+    assert_eq!(me_sync["data"]["lag_events"], 0);
+
+    let (st_dev, dev_sync) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v2/sync/clients/{dev}"),
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_dev, StatusCode::OK);
+    assert_eq!(dev_sync["data"]["device_id"], dev.to_string());
+
+    let (st_list, list_sync) = send_json(
+        &app,
+        "GET",
+        "/api/v2/sync/clients",
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_list, StatusCode::OK);
+    assert!(
+        list_sync["data"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|c| c["device_id"] == dev.to_string()))
+    );
 
     // 5. Tax rate CRUD + Payment gateway Zarinpal sandbox + idempotent callback.
     let (st, tr_rate) = send_json(
@@ -835,5 +894,276 @@ async fn live_pg_crud_valuation_tax_payments_and_exports() -> Result<(), Box<dyn
     }
 
     let _ = NaiveDate::from_ymd_opt(2026, 12, 19);
+
+    // 7. White-label branding API: reject SVG, accept PNG, override per-business, verify export title.
+    let tiny_png_b64 = base64_encode_test(&[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R',
+    ]);
+    let svg_b64 = base64_encode_test(b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+
+    let (st_svg, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v2/branding",
+        Some(&tok),
+        Some(&biz_id),
+        Some(json!({
+            "brand_name": "Bad SVG Co",
+            "logo_mime": "image/svg+xml",
+            "logo_base64": svg_b64
+        })),
+    )
+    .await?;
+    assert_eq!(st_svg, StatusCode::BAD_REQUEST);
+
+    let (st_ib, ib) = send_json(
+        &app,
+        "PUT",
+        "/api/v2/branding",
+        Some(&tok),
+        Some(&biz_id),
+        Some(json!({
+            "brand_name": "Arya ERP",
+            "logo_mime": "image/png",
+            "logo_base64": tiny_png_b64
+        })),
+    )
+    .await?;
+    assert_eq!(st_ib, StatusCode::OK, "instance branding failed: {ib}");
+    assert_eq!(ib["data"]["brand_name"], "Arya ERP");
+    assert_eq!(ib["data"]["logo_url"], "/api/v2/branding/logo");
+
+    let (st_get_ib, get_ib) = send_json(&app, "GET", "/api/v2/branding", None, None, None).await?;
+    assert_eq!(st_get_ib, StatusCode::OK);
+    assert_eq!(get_ib["data"]["brand_name"], "Arya ERP");
+
+    let (st_bb, bb) = send_json(
+        &app,
+        "PUT",
+        "/api/v2/businesses/branding",
+        Some(&tok),
+        Some(&biz_id),
+        Some(json!({
+            "brand_name": "Pars Tenant Brand",
+            "logo_mime": "image/png",
+            "logo_base64": tiny_png_b64
+        })),
+    )
+    .await?;
+    assert_eq!(st_bb, StatusCode::OK, "business branding failed: {bb}");
+    let (st_get_bb, get_bb) = send_json(
+        &app,
+        "GET",
+        "/api/v2/businesses/branding",
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_get_bb, StatusCode::OK);
+    assert_eq!(get_bb["data"]["brand_name"], "Pars Tenant Brand");
+
+    let (st_csv, _hdrs, csv_bytes) = send_raw(
+        &app,
+        "GET",
+        "/api/v2/reports/trial-balance/export?format=csv",
+        Some(&tok),
+        Some(&biz_id),
+        None,
+    )
+    .await?;
+    assert_eq!(st_csv, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&csv_bytes).contains("Pars Tenant Brand"));
+
+    // 8. HttpOnly persistent refresh cookies: login -> cookie-only refresh -> logout clears cookies.
+    let (st_login, hdrs_login, _login_bytes) = send_raw(
+        &app,
+        "POST",
+        "/api/v2/auth/login",
+        None,
+        None,
+        Some(json!({
+            "identifier": "nonexistent@example.com",
+            "password": "wrong",
+            "device_id": dev,
+        })),
+    )
+    .await?;
+    assert_eq!(st_login, StatusCode::UNAUTHORIZED);
+    let _ = hdrs_login;
+
+    let cookie_email = format!("cookie-{}@example.com", uuid::Uuid::now_v7());
+    let (st_creg, hdrs_creg, _creg_bytes) = send_raw(
+        &app,
+        "POST",
+        "/api/v2/auth/register",
+        None,
+        None,
+        Some(json!({
+            "email": cookie_email,
+            "password": "StrongCookiePassword#1",
+            "device_id": dev,
+        })),
+    )
+    .await?;
+    assert_eq!(st_creg, StatusCode::CREATED);
+    let set_cookies: Vec<String> = hdrs_creg
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("hesabix_rt=") && c.contains("HttpOnly"))
+    );
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("hesabix_dev=") && c.contains("HttpOnly"))
+    );
+    let cookie_hdr = set_cookies
+        .iter()
+        .filter_map(|c| c.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let refresh_req = Request::builder()
+        .method("POST")
+        .uri("/api/v2/auth/refresh")
+        .header("content-type", "application/json")
+        .header(header::COOKIE, &cookie_hdr)
+        .body(Body::from("{}"))?;
+    let refresh_resp = app.clone().oneshot(refresh_req).await?;
+    assert_eq!(refresh_resp.status(), StatusCode::OK);
+    let rotated_hdrs = refresh_resp.headers().clone();
+    let rotated_bytes = refresh_resp.into_body().collect().await?.to_bytes();
+    let rotated_json: Value = serde_json::from_slice(&rotated_bytes)?;
+    let rotated_access = rotated_json["data"]["access_token"]
+        .as_str()
+        .ok_or("missing rotated access token")?
+        .to_owned();
+    assert!(
+        rotated_hdrs
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.to_str().unwrap_or("").starts_with("hesabix_rt="))
+    );
+
+    let (st_out, hdrs_out, _) = send_raw(
+        &app,
+        "POST",
+        "/api/v2/auth/logout",
+        Some(&rotated_access),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st_out, StatusCode::OK);
+    assert!(
+        hdrs_out
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.to_str().unwrap_or("").contains("Max-Age=0"))
+    );
+    Ok(())
+}
+
+fn base64_encode_test(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[tokio::test]
+async fn branding_endpoints_and_web_portal_render_escaped_brand_and_logo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let png_bytes = vec![
+        0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R',
+    ];
+    let pool = hesabix_db_pg::sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://hesabix_app:unused@127.0.0.1:5432/hesabix")?;
+    let state = AppState::new(
+        pool,
+        Arc::new(JwtKeyRing::generate_ephemeral("brand-test")?),
+        Arc::new(FirewallState::new(Vec::new(), Vec::new())),
+    )
+    .with_default_branding(hesabix_server::state::DefaultBranding {
+        brand_name: "My <Brand> & Co".to_owned(),
+        logo_mime: Some("image/png".to_owned()),
+        logo_bytes: Some(png_bytes.clone()),
+    });
+    let app = build_router(state, 1_048_576);
+
+    let (st_html, hdrs_html, html_bytes) = send_raw(&app, "GET", "/", None, None, None).await?;
+    assert_eq!(st_html, StatusCode::OK);
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(
+        hdrs_html
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .starts_with("text/html")
+    );
+    assert!(hdrs_html.get(header::CONTENT_SECURITY_POLICY).is_some());
+    assert!(html.contains("My &lt;Brand&gt; &amp; Co"));
+    assert!(!html.contains("<Brand>"));
+    assert!(html.contains("/api/v2/branding/logo"));
+    assert!(html.contains("/assets/web-portal.js"));
+
+    let (st_js, hdrs_js, js_bytes) =
+        send_raw(&app, "GET", "/assets/web-portal.js", None, None, None).await?;
+    assert_eq!(st_js, StatusCode::OK);
+    assert!(
+        hdrs_js
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("javascript")
+    );
+    assert!(String::from_utf8_lossy(&js_bytes).contains("/api/v2/branding"));
+
+    let (st_br, br) = send_json(&app, "GET", "/api/v2/branding", None, None, None).await?;
+    assert_eq!(st_br, StatusCode::OK);
+    assert_eq!(br["data"]["brand_name"], "My <Brand> & Co");
+    assert_eq!(br["data"]["logo_mime"], "image/png");
+    assert_eq!(br["data"]["logo_url"], "/api/v2/branding/logo");
+
+    let (st_logo, hdrs_logo, logo_bytes) =
+        send_raw(&app, "GET", "/api/v2/branding/logo", None, None, None).await?;
+    assert_eq!(st_logo, StatusCode::OK);
+    assert_eq!(
+        hdrs_logo
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        hdrs_logo
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=300")
+    );
+    assert_eq!(logo_bytes, png_bytes);
     Ok(())
 }

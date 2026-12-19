@@ -14,9 +14,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Pure-Rust JSON request/response bridge (zero `unsafe`, fully unit-testable).
 pub mod bridge {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use chrono::Utc;
     use hesabix_app::lock::{hash_local_pin, verify_local_pin};
-    use hesabix_app::security::is_allowed_external_url;
+    use hesabix_app::security::normalize_custom_server_url;
     use hesabix_app::viewmodels::{
         LogoutCheck, action_create_invoice_offline, action_create_person_offline,
         action_create_product_offline, action_export_documents_csv, action_resolve_conflict,
@@ -32,11 +34,18 @@ pub mod bridge {
     use hesabix_local_db::pool::LocalVault;
     use hesabix_local_db::repo as local_repo;
     use hesabix_local_db::wipe::wipe_business_vault;
+    use hesabix_proto::branding::{
+        UpdateBrandingRequest, validate_brand_name, validate_logo_bytes,
+    };
     use hesabix_proto::i18n::Locale;
     use hesabix_proto::sync::ConflictResolution;
-    use hesabix_sync::client::HttpSyncClient;
+    use hesabix_sync::client::{
+        HttpSyncClient, fetch_my_sync_status, fetch_remote_branding, fetch_sync_clients,
+        list_remote_businesses, login_remote, logout_remote, push_remote_branding, refresh_remote,
+    };
     use hesabix_sync::conflicts::export_conflict_bundle;
     use hesabix_sync::engine::run_sync_cycle;
+    use hesabix_sync::error::SyncError;
     use secrecy::SecretString;
     use serde::Serialize;
     use serde_json::{Value, json};
@@ -417,26 +426,111 @@ pub mod bridge {
         })
     }
 
-    /// Runs a push-first-then-pull sync cycle against the remote HTTPS server.
+    fn save_vault_tokens(
+        vault: &LocalVault,
+        access: &str,
+        refresh: Option<&str>,
+        email: Option<&str>,
+    ) {
+        if !access.trim().is_empty() {
+            let _ = ca::set_setting(vault, "auth_access_token", access.trim());
+        }
+        if let Some(rt) = refresh
+            && !rt.trim().is_empty()
+        {
+            let _ = ca::set_setting(vault, "auth_refresh_token", rt.trim());
+        }
+        if let Some(em) = email
+            && !em.trim().is_empty()
+        {
+            let _ = ca::set_setting(vault, "auth_user_email", em.trim());
+        }
+    }
+
+    fn clear_vault_tokens(vault: &LocalVault) {
+        let _ = ca::delete_setting(vault, "auth_access_token");
+        let _ = ca::delete_setting(vault, "auth_refresh_token");
+        let _ = ca::delete_setting(vault, "auth_user_email");
+    }
+
+    fn resolve_vault_access_token(vault: &LocalVault, explicit: &str) -> Option<String> {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let _ = ca::set_setting(vault, "auth_access_token", trimmed);
+            return Some(trimmed.to_owned());
+        }
+        ca::get_setting(vault, "auth_access_token")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    fn try_refresh_vault_token(
+        rt: &tokio::runtime::Runtime,
+        vault: &LocalVault,
+        base_url: &str,
+    ) -> Result<String, String> {
+        let refresh = ca::get_setting(vault, "auth_refresh_token")
+            .map_err(|e| e.to_string())?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "session expired; please sign in again".to_owned())?;
+        let dev_id = local_repo::get_sync_meta(vault)
+            .map_err(|e| e.to_string())?
+            .device_id;
+        let pair = rt
+            .block_on(refresh_remote(base_url, &refresh, dev_id))
+            .map_err(|e| e.to_string())?;
+        save_vault_tokens(
+            vault,
+            &pair.access_token,
+            Some(&pair.refresh_token),
+            pair.user.email.as_deref().or(pair.user.mobile.as_deref()),
+        );
+        Ok(pair.access_token)
+    }
+
+    /// Runs a push-first-then-pull sync cycle using either explicit credentials or the
+    /// encrypted session stored inside the SQLCipher vault (with automatic refresh rotation).
     #[must_use]
     pub fn handle_trigger_sync(server_url: &str, access_token: &str) -> String {
-        if !is_allowed_external_url(server_url) {
-            return err_json("server URL must be a valid https:// endpoint (non-loopback)");
-        }
-        if access_token.trim().is_empty() {
-            return err_json("access token is required");
-        }
         with_state(|st| {
-            let client =
-                HttpSyncClient::new(server_url.trim(), SecretString::from(access_token.trim()))
-                    .map_err(|e| e.to_string())?;
+            let raw_url = if server_url.trim().is_empty() {
+                ca::get_setting(&st.vault, "custom_server_url")
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default()
+            } else {
+                server_url.trim().to_owned()
+            };
+            let normalized_url = normalize_custom_server_url(&raw_url)?;
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let report = rt
-                .block_on(run_sync_cycle(&st.vault, &client))
-                .map_err(|e| e.to_string())?;
+            let meta = local_repo::get_sync_meta(&st.vault).ok();
+            let mut active_tok = match resolve_vault_access_token(&st.vault, access_token) {
+                Some(t) => t,
+                None => try_refresh_vault_token(&rt, &st.vault, &normalized_url)?,
+            };
+            let make_client = |tok: &str| -> Result<HttpSyncClient, String> {
+                let mut c = HttpSyncClient::new(normalized_url.clone(), SecretString::from(tok))
+                    .map_err(|e| e.to_string())?;
+                if let Some(ref m) = meta {
+                    c = c.with_device_info(m.device_id, "android", m.device_short.clone());
+                }
+                Ok(c)
+            };
+            let client = make_client(&active_tok)?;
+            let report = match rt.block_on(run_sync_cycle(&st.vault, &client)) {
+                Ok(r) => r,
+                Err(SyncError::AuthRequired) => {
+                    active_tok = try_refresh_vault_token(&rt, &st.vault, &normalized_url)?;
+                    let retry_client = make_client(&active_tok)?;
+                    rt.block_on(run_sync_cycle(&st.vault, &retry_client))
+                        .map_err(|e| e.to_string())?
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            let _ = active_tok;
             Ok(json!({
                 "pushed_ok": report.pushed_ok,
                 "conflicted": report.conflicted,
@@ -704,8 +798,385 @@ pub mod bridge {
                         ca::set_setting(&st.vault, key, &val).map_err(|e| e.to_string())?;
                     }
                 }
+                if let Some(raw_brand) = opt_s("brand_name") {
+                    let clean = validate_brand_name(&raw_brand).map_err(str::to_owned)?;
+                    ca::set_setting(&st.vault, "brand_name", &clean).map_err(|e| e.to_string())?;
+                }
+                let clear_logo = p
+                    .get("clear_brand_logo")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if clear_logo {
+                    ca::delete_setting(&st.vault, "brand_logo_mime").map_err(|e| e.to_string())?;
+                    ca::delete_setting(&st.vault, "brand_logo_base64")
+                        .map_err(|e| e.to_string())?;
+                } else if let Some(raw_b64) = opt_s("brand_logo_base64") {
+                    let bytes = BASE64_STANDARD
+                        .decode(raw_b64.trim())
+                        .map_err(|e| format!("invalid base64 logo: {e}"))?;
+                    let declared_mime = opt_s("brand_logo_mime");
+                    let canonical_mime = validate_logo_bytes(declared_mime.as_deref(), &bytes)
+                        .map_err(str::to_owned)?;
+                    let canonical_b64 = BASE64_STANDARD.encode(&bytes);
+                    ca::set_setting(&st.vault, "brand_logo_mime", canonical_mime)
+                        .map_err(|e| e.to_string())?;
+                    ca::set_setting(&st.vault, "brand_logo_base64", &canonical_b64)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(raw_url_val) = p.get("custom_server_url").and_then(Value::as_str) {
+                    if raw_url_val.trim().is_empty() {
+                        ca::delete_setting(&st.vault, "custom_server_url")
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        let norm = normalize_custom_server_url(raw_url_val)?;
+                        ca::set_setting(&st.vault, "custom_server_url", &norm)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
                 Ok(json!({ "updated": true }))
             }),
+            "server_login" => with_state(|st| {
+                let norm_url = normalize_custom_server_url(&s("server_url"))?;
+                let identifier = s("identifier");
+                let password = s("password");
+                if identifier.trim().is_empty() || password.is_empty() {
+                    return Err("identifier and password are required".to_owned());
+                }
+                let dev_id = local_repo::get_sync_meta(&st.vault)
+                    .map_err(|e| e.to_string())?
+                    .device_id;
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let pair = rt
+                    .block_on(login_remote(&norm_url, &identifier, &password, dev_id))
+                    .map_err(|e| e.to_string())?;
+                let tok = SecretString::from(pair.access_token.clone());
+                let businesses = rt
+                    .block_on(list_remote_businesses(&norm_url, &tok))
+                    .unwrap_or_default();
+                let first_biz_id = businesses.first().map(|b| b.id);
+                if let Some(biz_id) = first_biz_id {
+                    let _ = local_repo::update_sync_business_id(&st.vault, biz_id);
+                }
+                let email = pair
+                    .user
+                    .email
+                    .as_deref()
+                    .or(pair.user.mobile.as_deref())
+                    .unwrap_or(identifier.trim());
+                let _ = ca::set_setting(&st.vault, "custom_server_url", &norm_url);
+                save_vault_tokens(
+                    &st.vault,
+                    &pair.access_token,
+                    Some(&pair.refresh_token),
+                    Some(email),
+                );
+                Ok(json!({
+                    "logged_in": true,
+                    "email": email,
+                    "business_id": first_biz_id.map(|id| id.to_string()),
+                    "businesses": businesses,
+                }))
+            }),
+            "server_logout" => with_state(|st| {
+                let raw_url = opt_s("server_url")
+                    .or_else(|| {
+                        ca::get_setting(&st.vault, "custom_server_url")
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                if let Ok(norm_url) = normalize_custom_server_url(&raw_url)
+                    && let Ok(Some(tok)) = ca::get_setting(&st.vault, "auth_access_token")
+                    && !tok.trim().is_empty()
+                    && let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                {
+                    let _ = rt.block_on(logout_remote(&norm_url, &SecretString::from(tok)));
+                }
+                clear_vault_tokens(&st.vault);
+                Ok(json!({ "logged_out": true }))
+            }),
+            "fetch_sync_clients" => with_state(|st| {
+                let raw_url = opt_s("server_url")
+                    .or_else(|| {
+                        ca::get_setting(&st.vault, "custom_server_url")
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                let norm_url = normalize_custom_server_url(&raw_url)?;
+                let meta = local_repo::get_sync_meta(&st.vault).map_err(|e| e.to_string())?;
+                let biz_id = opt_s("business_id")
+                    .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                    .map(BusinessId::from_uuid)
+                    .unwrap_or(meta.business_id);
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let explicit = opt_s("access_token").unwrap_or_default();
+                let mut active_tok = match resolve_vault_access_token(&st.vault, &explicit) {
+                    Some(t) => t,
+                    None => try_refresh_vault_token(&rt, &st.vault, &norm_url)?,
+                };
+                let tok = SecretString::from(active_tok.clone());
+                let clients = match rt.block_on(fetch_sync_clients(&norm_url, &tok, biz_id)) {
+                    Ok(c) => c,
+                    Err(SyncError::AuthRequired) => {
+                        active_tok = try_refresh_vault_token(&rt, &st.vault, &norm_url)?;
+                        rt.block_on(fetch_sync_clients(
+                            &norm_url,
+                            &SecretString::from(active_tok.clone()),
+                            biz_id,
+                        ))
+                        .map_err(|e| e.to_string())?
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                let my_status = rt
+                    .block_on(fetch_my_sync_status(
+                        &norm_url,
+                        &SecretString::from(active_tok),
+                        biz_id,
+                        meta.device_id,
+                    ))
+                    .ok()
+                    .flatten();
+                Ok(json!({
+                    "current_device_id": meta.device_id.to_string(),
+                    "my_status": my_status,
+                    "clients": clients,
+                }))
+            }),
+            "get_branding" => with_state(|st| {
+                let brand_name = ca::get_setting(&st.vault, "brand_name")
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| ca::get_setting(&st.vault, "business_name").ok().flatten())
+                    .unwrap_or_else(|| st.slot.clone());
+                let logo_mime = ca::get_setting(&st.vault, "brand_logo_mime")
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.trim().is_empty());
+                let logo_base64 = ca::get_setting(&st.vault, "brand_logo_base64")
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.trim().is_empty());
+                let custom_server_url = ca::get_setting(&st.vault, "custom_server_url")
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default();
+                Ok(json!({
+                    "brand_name": brand_name,
+                    "logo_mime": logo_mime,
+                    "logo_base64": logo_base64,
+                    "custom_server_url": custom_server_url,
+                }))
+            }),
+            "fetch_remote_branding" => {
+                let norm_url = match normalize_custom_server_url(&s("server_url")) {
+                    Ok(u) => u,
+                    Err(e) => return err_json(e),
+                };
+                let token_opt = opt_s("access_token")
+                    .or_else(|| {
+                        state_cell().lock().ok().and_then(|g| {
+                            g.as_ref().and_then(|st| {
+                                ca::get_setting(&st.vault, "auth_access_token")
+                                    .ok()
+                                    .flatten()
+                                    .filter(|v| !v.trim().is_empty())
+                            })
+                        })
+                    })
+                    .map(SecretString::from);
+                let biz_opt = opt_s("business_id")
+                    .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                    .map(BusinessId::from_uuid)
+                    .or_else(|| {
+                        state_cell().lock().ok().and_then(|g| {
+                            g.as_ref()
+                                .and_then(|st| local_repo::get_sync_meta(&st.vault).ok())
+                                .map(|m| m.business_id)
+                        })
+                    });
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(r) => r,
+                    Err(e) => return err_json(e.to_string()),
+                };
+                match rt.block_on(fetch_remote_branding(
+                    &norm_url,
+                    token_opt.as_ref(),
+                    biz_opt,
+                )) {
+                    Ok(dto) => {
+                        if let Ok(guard) = state_cell().lock()
+                            && let Some(st) = guard.as_ref()
+                        {
+                            let _ = ca::set_setting(&st.vault, "custom_server_url", &norm_url);
+                            let _ = ca::set_setting(&st.vault, "brand_name", &dto.brand_name);
+                            match (&dto.logo_mime, &dto.logo_base64) {
+                                (Some(m), Some(b)) => {
+                                    let _ = ca::set_setting(&st.vault, "brand_logo_mime", m);
+                                    let _ = ca::set_setting(&st.vault, "brand_logo_base64", b);
+                                }
+                                _ => {
+                                    let _ = ca::delete_setting(&st.vault, "brand_logo_mime");
+                                    let _ = ca::delete_setting(&st.vault, "brand_logo_base64");
+                                }
+                            }
+                        }
+                        ok_json(json!({
+                            "brand_name": dto.brand_name,
+                            "logo_mime": dto.logo_mime,
+                            "logo_base64": dto.logo_base64,
+                            "logo_url": dto.logo_url,
+                            "updated_at": dto.updated_at,
+                            "normalized_server_url": norm_url,
+                        }))
+                    }
+                    Err(e) => err_json(e.to_string()),
+                }
+            }
+            "push_remote_branding" => {
+                let norm_url = match normalize_custom_server_url(&s("server_url")) {
+                    Ok(u) => u,
+                    Err(e) => return err_json(e),
+                };
+                let token_raw = match opt_s("access_token").or_else(|| {
+                    state_cell().lock().ok().and_then(|g| {
+                        g.as_ref().and_then(|st| {
+                            ca::get_setting(&st.vault, "auth_access_token")
+                                .ok()
+                                .flatten()
+                                .filter(|v| !v.trim().is_empty())
+                        })
+                    })
+                }) {
+                    Some(t) => t,
+                    None => {
+                        let refreshed = state_cell().lock().ok().and_then(|g| {
+                            let st = g.as_ref()?;
+                            let rt = tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .ok()?;
+                            try_refresh_vault_token(&rt, &st.vault, &norm_url).ok()
+                        });
+                        match refreshed {
+                            Some(t) => t,
+                            None => return err_json("sign in to the server first"),
+                        }
+                    }
+                };
+                let clean_name = match validate_brand_name(&s("brand_name")) {
+                    Ok(n) => n,
+                    Err(e) => return err_json(e),
+                };
+                let clear_logo = p
+                    .get("clear_logo")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let instance_wide = p
+                    .get("instance_wide")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (logo_mime, logo_base64) = if clear_logo {
+                    (None, None)
+                } else if let Some(raw_b64) = opt_s("logo_base64") {
+                    let bytes = match BASE64_STANDARD.decode(raw_b64.trim()) {
+                        Ok(b) => b,
+                        Err(e) => return err_json(format!("invalid base64 logo: {e}")),
+                    };
+                    let declared = opt_s("logo_mime");
+                    let canonical = match validate_logo_bytes(declared.as_deref(), &bytes) {
+                        Ok(m) => m,
+                        Err(e) => return err_json(e),
+                    };
+                    (
+                        Some(canonical.to_owned()),
+                        Some(BASE64_STANDARD.encode(&bytes)),
+                    )
+                } else {
+                    (None, None)
+                };
+                let biz_id = opt_s("business_id")
+                    .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                    .map(BusinessId::from_uuid)
+                    .or_else(|| {
+                        state_cell().lock().ok().and_then(|g| {
+                            g.as_ref()
+                                .and_then(|st| local_repo::get_sync_meta(&st.vault).ok())
+                                .map(|m| m.business_id)
+                        })
+                    })
+                    .unwrap_or_else(|| BusinessId::from_uuid(uuid::Uuid::nil()));
+                let req = UpdateBrandingRequest {
+                    brand_name: clean_name,
+                    logo_mime,
+                    logo_base64,
+                    clear_logo,
+                };
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(r) => r,
+                    Err(e) => return err_json(e.to_string()),
+                };
+                let push_res = match rt.block_on(push_remote_branding(
+                    &norm_url,
+                    &SecretString::from(token_raw),
+                    biz_id,
+                    &req,
+                    instance_wide,
+                )) {
+                    Err(SyncError::AuthRequired) => {
+                        let refreshed = state_cell().lock().ok().and_then(|g| {
+                            let st = g.as_ref()?;
+                            try_refresh_vault_token(&rt, &st.vault, &norm_url).ok()
+                        });
+                        if let Some(new_tok) = refreshed {
+                            rt.block_on(push_remote_branding(
+                                &norm_url,
+                                &SecretString::from(new_tok),
+                                biz_id,
+                                &req,
+                                instance_wide,
+                            ))
+                        } else {
+                            Err(SyncError::AuthRequired)
+                        }
+                    }
+                    other => other,
+                };
+                match push_res {
+                    Ok(dto) => {
+                        if let Ok(guard) = state_cell().lock()
+                            && let Some(st) = guard.as_ref()
+                        {
+                            let _ = ca::set_setting(&st.vault, "custom_server_url", &norm_url);
+                            let _ = ca::set_setting(&st.vault, "brand_name", &dto.brand_name);
+                            match (&dto.logo_mime, &dto.logo_base64) {
+                                (Some(m), Some(b)) => {
+                                    let _ = ca::set_setting(&st.vault, "brand_logo_mime", m);
+                                    let _ = ca::set_setting(&st.vault, "brand_logo_base64", b);
+                                }
+                                _ => {
+                                    let _ = ca::delete_setting(&st.vault, "brand_logo_mime");
+                                    let _ = ca::delete_setting(&st.vault, "brand_logo_base64");
+                                }
+                            }
+                        }
+                        ok_json(dto)
+                    }
+                    Err(e) => err_json(e.to_string()),
+                }
+            }
             "lock_now" => with_state(|st| {
                 if st.pin_hash.is_some() {
                     st.pin_locked = true;
@@ -1003,6 +1474,75 @@ pub mod bridge {
                 parse(&handle_invoke("dashboard_full", "{}"))["data"]["pin_locked"],
                 false
             );
+
+            // White-label branding & custom server URL persistence + validation
+            let tiny_png_b64 = BASE64_STANDARD.encode([
+                0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I',
+                b'H', b'D', b'R',
+            ]);
+            let svg_b64 = BASE64_STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+            assert_eq!(
+                parse(&handle_invoke(
+                    "update_settings",
+                    &json!({
+                        "brand_name": "حسابداری آریا",
+                        "brand_logo_mime": "image/png",
+                        "brand_logo_base64": tiny_png_b64,
+                        "custom_server_url": "https://erp.arya.ir:8443/"
+                    })
+                    .to_string(),
+                ))["ok"],
+                true
+            );
+            let br = parse(&handle_invoke("get_branding", "{}"));
+            assert_eq!(br["ok"], true);
+            assert_eq!(br["data"]["brand_name"], "حسابداری آریا");
+            assert_eq!(br["data"]["logo_mime"], "image/png");
+            assert_eq!(br["data"]["custom_server_url"], "https://erp.arya.ir:8443");
+            // SVG must be rejected
+            assert_eq!(
+                parse(&handle_invoke(
+                    "update_settings",
+                    &json!({ "brand_logo_mime": "image/svg+xml", "brand_logo_base64": svg_b64 })
+                        .to_string(),
+                ))["ok"],
+                false
+            );
+            // Clear logo works
+            assert_eq!(
+                parse(&handle_invoke(
+                    "update_settings",
+                    &json!({ "clear_brand_logo": true }).to_string(),
+                ))["ok"],
+                true
+            );
+            let br_cleared = parse(&handle_invoke("get_branding", "{}"));
+            assert!(br_cleared["data"]["logo_base64"].is_null());
+
+            // Encrypted auth session persists across vault reopen without leaking plaintext tokens.
+            {
+                let guard = state_cell().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = guard.as_ref() {
+                    save_vault_tokens(
+                        &st.vault,
+                        "secret-access-token",
+                        Some("secret-refresh-token"),
+                        Some("owner@arya.ir"),
+                    );
+                }
+            }
+            let reopened_open = parse(&handle_open_vault(&tmp_str, "StrongPass#123", "shop-a"));
+            assert_eq!(reopened_open["ok"], true);
+            let reopened_auth = parse(&handle_invoke("dashboard_full", "{}"));
+            assert_eq!(reopened_auth["ok"], true);
+            assert_eq!(reopened_auth["data"]["server_logged_in"], true);
+            assert_eq!(reopened_auth["data"]["server_user_email"], "owner@arya.ir");
+            let dash_s = reopened_auth.to_string();
+            assert!(!dash_s.contains("secret-access-token"));
+            assert!(!dash_s.contains("secret-refresh-token"));
+            assert_eq!(parse(&handle_invoke("server_logout", "{}"))["ok"], true);
+            let after_logout = parse(&handle_invoke("dashboard_full", "{}"));
+            assert_eq!(after_logout["data"]["server_logged_in"], false);
 
             assert_eq!(parse(&handle_wipe_vault())["ok"], true);
             let _ = std::fs::remove_dir_all(&tmp);

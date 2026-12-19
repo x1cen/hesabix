@@ -1,9 +1,12 @@
 package ir.hesabix.app.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,13 +73,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import ir.hesabix.app.bridge.BridgeResult
@@ -1038,6 +1044,50 @@ private fun PinKey(label: String, onClick: () -> Unit) {
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(text = label, style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+@Composable
+fun BrandLogoBadge(
+    logoBase64: String?,
+    brandName: String,
+    size: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    modifier: Modifier = Modifier,
+) {
+    val sem = LocalHesabixColors.current
+    val bitmap = remember(logoBase64) {
+        if (logoBase64.isNullOrBlank()) {
+            null
+        } else {
+            runCatching {
+                val bytes = Base64.decode(logoBase64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Brush.linearGradient(listOf(sem.heroStart, sem.heroEnd))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = brandName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.AccountBalanceWallet,
+                contentDescription = brandName,
+                tint = Color(0xFF99F6E4),
+                modifier = Modifier.size(size * 0.55f),
+            )
         }
     }
 }

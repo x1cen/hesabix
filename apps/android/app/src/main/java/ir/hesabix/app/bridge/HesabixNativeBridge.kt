@@ -420,6 +420,70 @@ object HesabixNativeBridge {
         return parseObject(invoke("update_settings", payload)) { it.optBoolean("updated", false) }
     }
 
+    fun updateBranding(
+        brandName: String? = null,
+        logoMime: String? = null,
+        logoBase64: String? = null,
+        clearLogo: Boolean = false,
+        customServerUrl: String? = null,
+    ): BridgeResult<Boolean> {
+        val payload = JSONObject()
+        if (!brandName.isNullOrBlank()) payload.put("brand_name", brandName)
+        if (clearLogo) {
+            payload.put("clear_brand_logo", true)
+        } else if (!logoBase64.isNullOrBlank()) {
+            payload.put("brand_logo_base64", logoBase64)
+            if (!logoMime.isNullOrBlank()) payload.put("brand_logo_mime", logoMime)
+        }
+        if (customServerUrl != null) payload.put("custom_server_url", customServerUrl)
+        return parseObject(invoke("update_settings", payload)) { it.optBoolean("updated", false) }
+    }
+
+    fun fetchRemoteBranding(
+        serverUrl: String,
+        accessToken: String? = null,
+    ): BridgeResult<RemoteBrandingResult> {
+        val payload = JSONObject().put("server_url", serverUrl)
+        if (!accessToken.isNullOrBlank()) payload.put("access_token", accessToken)
+        return parseObject(invoke("fetch_remote_branding", payload)) {
+            RemoteBrandingResult(
+                brandName = it.optString("brand_name", "Hesabix"),
+                logoMime = it.optNullableString("logo_mime"),
+                logoBase64 = it.optNullableString("logo_base64"),
+                serverUrl = it.optString("normalized_server_url", serverUrl.trim().trimEnd('/')),
+            )
+        }
+    }
+
+    fun pushRemoteBranding(
+        serverUrl: String,
+        accessToken: String = "",
+        brandName: String,
+        logoMime: String? = null,
+        logoBase64: String? = null,
+        clearLogo: Boolean = false,
+        instanceWide: Boolean = false,
+    ): BridgeResult<RemoteBrandingResult> {
+        val payload = JSONObject()
+            .put("server_url", serverUrl)
+            .put("access_token", accessToken)
+            .put("brand_name", brandName)
+            .put("clear_logo", clearLogo)
+            .put("instance_wide", instanceWide)
+        if (!clearLogo && !logoBase64.isNullOrBlank()) {
+            payload.put("logo_base64", logoBase64)
+            if (!logoMime.isNullOrBlank()) payload.put("logo_mime", logoMime)
+        }
+        return parseObject(invoke("push_remote_branding", payload)) {
+            RemoteBrandingResult(
+                brandName = it.optString("brand_name", brandName),
+                logoMime = it.optNullableString("logo_mime"),
+                logoBase64 = it.optNullableString("logo_base64"),
+                serverUrl = serverUrl.trim().trimEnd('/'),
+            )
+        }
+    }
+
     fun lockNow(): BridgeResult<Boolean> =
         parseObject(invoke("lock_now")) { it.optBoolean("pin_locked", false) }
 
@@ -434,13 +498,64 @@ object HesabixNativeBridge {
             it.optString("filename") to it.optString("csv")
         }
 
-    fun triggerSync(serverUrl: String, accessToken: String): BridgeResult<SyncSummary> =
+    fun triggerSync(serverUrl: String, accessToken: String = ""): BridgeResult<SyncSummary> =
         parseObject(nativeTriggerSync(serverUrl, accessToken)) {
             SyncSummary(
                 pushedOk = it.optLong("pushed_ok"),
                 conflicted = it.optLong("conflicted"),
                 pulled = it.optLong("pulled"),
                 lastServerSeq = it.optLong("last_server_seq"),
+            )
+        }
+
+    fun serverLogin(serverUrl: String, identifier: String, password: String): BridgeResult<String> =
+        parseObject(
+            invoke(
+                "server_login",
+                JSONObject()
+                    .put("server_url", serverUrl)
+                    .put("identifier", identifier)
+                    .put("password", password),
+            ),
+        ) { it.optString("email", identifier) }
+
+    fun serverLogout(serverUrl: String = ""): BridgeResult<Boolean> =
+        parseObject(invoke("server_logout", JSONObject().put("server_url", serverUrl))) {
+            it.optBoolean("logged_out", true)
+        }
+
+    private fun decodeSyncClientStatus(o: JSONObject): SyncClientStatusItem =
+        SyncClientStatusItem(
+            deviceId = o.optString("device_id"),
+            clientName = o.optNullableString("client_name"),
+            platform = o.optNullableString("platform"),
+            lastSyncAt = o.optString("last_sync_at"),
+            lastPushAt = o.optNullableString("last_push_at"),
+            lastPullAt = o.optNullableString("last_pull_at"),
+            lastServerSeq = o.optLong("last_server_seq"),
+            lagEvents = o.optLong("lag_events"),
+        )
+
+    fun fetchSyncClients(serverUrl: String, accessToken: String = ""): BridgeResult<ServerSyncClientsResult> =
+        parseObject(
+            invoke(
+                "fetch_sync_clients",
+                JSONObject()
+                    .put("server_url", serverUrl)
+                    .put("access_token", accessToken),
+            ),
+        ) { o ->
+            val myObj = o.optJSONObject("my_status")
+            val arr = o.optJSONArray("clients") ?: JSONArray()
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    add(decodeSyncClientStatus(arr.getJSONObject(i)))
+                }
+            }
+            ServerSyncClientsResult(
+                currentDeviceId = o.optString("current_device_id"),
+                myStatus = myObj?.let(::decodeSyncClientStatus),
+                clients = list,
             )
         }
 
@@ -474,6 +589,12 @@ object HesabixNativeBridge {
         return FullDashboard(
             businessSlot = o.optString("business_slot", "default-business"),
             businessName = o.optString("business_name", "Hesabix"),
+            brandName = o.optString("brand_name", o.optString("business_name", "Hesabix")),
+            brandLogoMime = o.optNullableString("brand_logo_mime"),
+            brandLogoBase64 = o.optNullableString("brand_logo_base64"),
+            customServerUrl = o.optString("custom_server_url", ""),
+            serverLoggedIn = o.optBoolean("server_logged_in", false),
+            serverUserEmail = o.optNullableString("server_user_email"),
             currencyUnit = o.optString("currency_unit", "toman"),
             defaultVat = o.optString("default_vat", "10"),
             lastSyncAt = o.optNullableString("last_sync_at"),

@@ -19,6 +19,124 @@ pub fn is_allowed_external_url(url: &str) -> bool {
     !host.is_empty() && host != "localhost" && host != "127.0.0.1" && host != "[::1]"
 }
 
+fn is_rfc1918_or_local_host(host: &str) -> bool {
+    if matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "10.0.2.2") {
+        return true;
+    }
+    let mut parts = host.split('.');
+    let (Some(a), Some(b), Some(c), Some(d), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    let (Ok(o1), Ok(o2), Ok(_o3), Ok(_o4)) = (
+        a.parse::<u8>(),
+        b.parse::<u8>(),
+        c.parse::<u8>(),
+        d.parse::<u8>(),
+    ) else {
+        return false;
+    };
+    o1 == 10 || (o1 == 192 && o2 == 168) || (o1 == 172 && (16..=31).contains(&o2))
+}
+
+/// Validates and normalizes a user-configured custom Hesabix server URL for app sync/branding.
+///
+/// Allows any valid `https://` endpoint (including custom ports and subpaths like `/hesabix`),
+/// and permits `http://` strictly for loopback (`localhost`, `127.0.0.1`, `[::1]`, `10.0.2.2`)
+/// or RFC1918 private LAN IPv4 addresses. Rejects embedded credentials, queries, fragments,
+/// control characters, and public cleartext `http://` URLs.
+pub fn normalize_custom_server_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("server URL must not be empty".to_owned());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("server URL must not contain whitespace or control characters".to_owned());
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err("server URL must not contain query parameters or fragments".to_owned());
+    }
+
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err(
+            "server URL must start with https:// (or http:// for localhost/LAN)".to_owned(),
+        );
+    };
+
+    let (authority, path_suffix) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err("server URL must include a host".to_owned());
+    }
+    if authority.contains('@') {
+        return Err("server URL must not contain embedded credentials".to_owned());
+    }
+
+    let (host, port_opt) = if authority.starts_with('[') {
+        let Some(end_bracket) = authority.find(']') else {
+            return Err("malformed IPv6 host in server URL".to_owned());
+        };
+        let ipv6_host = &authority[..=end_bracket];
+        let after = &authority[end_bracket + 1..];
+        if after.is_empty() {
+            (ipv6_host, None)
+        } else if let Some(p) = after.strip_prefix(':') {
+            (ipv6_host, Some(p))
+        } else {
+            return Err("invalid authority after IPv6 host".to_owned());
+        }
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("IPv6 hosts must be enclosed in brackets".to_owned());
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower.is_empty()
+        || !host_lower
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+    {
+        return Err("invalid host in server URL".to_owned());
+    }
+
+    let port_part = match port_opt {
+        Some(p) => {
+            let parsed = p
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port '{p}' in server URL"))?;
+            if parsed == 0 {
+                return Err("server URL port must be between 1 and 65535".to_owned());
+            }
+            format!(":{parsed}")
+        }
+        None => String::new(),
+    };
+
+    if scheme == "http" && !is_rfc1918_or_local_host(&host_lower) {
+        return Err(
+            "cleartext http:// is only allowed for localhost or private LAN addresses; use https://"
+                .to_owned(),
+        );
+    }
+
+    Ok(format!("{scheme}://{host_lower}{port_part}{path_suffix}"))
+}
+
 /// Sanitizes an export filename against path traversal (`..`, separators, Windows reserved names) (`S5 I4`).
 #[must_use]
 pub fn sanitize_export_filename(raw: &str, default_ext: &str) -> String {
@@ -98,5 +216,34 @@ mod tests {
             escape_csv_cell("hello \"world\""),
             "\"hello \"\"world\"\"\""
         );
+    }
+
+    #[test]
+    fn custom_server_url_normalization_rules() {
+        assert_eq!(
+            normalize_custom_server_url(" https://ERP.Company.ir/ "),
+            Ok("https://erp.company.ir".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_server_url("https://erp.company.ir:8443/hesabix/"),
+            Ok("https://erp.company.ir:8443/hesabix".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_server_url("http://localhost:8080/"),
+            Ok("http://localhost:8080".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_server_url("http://192.168.1.25:8080"),
+            Ok("http://192.168.1.25:8080".to_owned())
+        );
+        assert_eq!(
+            normalize_custom_server_url("http://10.0.2.2:8080"),
+            Ok("http://10.0.2.2:8080".to_owned())
+        );
+        assert!(normalize_custom_server_url("http://erp.company.ir").is_err());
+        assert!(normalize_custom_server_url("javascript:alert(1)").is_err());
+        assert!(normalize_custom_server_url("https://user:pass@erp.company.ir").is_err());
+        assert!(normalize_custom_server_url("https://erp.company.ir?a=1").is_err());
+        assert!(normalize_custom_server_url("https://erp.company.ir:0").is_err());
     }
 }

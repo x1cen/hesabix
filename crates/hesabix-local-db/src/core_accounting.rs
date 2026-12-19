@@ -2448,12 +2448,29 @@ pub fn compute_full_dashboard(
     let business_name = get_setting(vault, "business_name")?
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| business_slot.to_owned());
+    let brand_name = get_setting(vault, "brand_name")?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| business_name.clone());
+    let brand_logo_mime = get_setting(vault, "brand_logo_mime")?.filter(|s| !s.trim().is_empty());
+    let brand_logo_base64 =
+        get_setting(vault, "brand_logo_base64")?.filter(|s| !s.trim().is_empty());
+    let custom_server_url = get_setting(vault, "custom_server_url")?.unwrap_or_default();
+    let has_access = get_setting(vault, "auth_access_token")?.is_some_and(|s| !s.trim().is_empty());
+    let has_refresh =
+        get_setting(vault, "auth_refresh_token")?.is_some_and(|s| !s.trim().is_empty());
+    let server_user_email = get_setting(vault, "auth_user_email")?.filter(|s| !s.trim().is_empty());
     let currency_unit = get_setting(vault, "currency_unit")?.unwrap_or_else(|| "toman".to_owned());
     let default_vat = get_setting(vault, "default_vat")?.unwrap_or_else(|| "10".to_owned());
 
     Ok(json!({
         "business_slot": business_slot,
         "business_name": business_name,
+        "brand_name": brand_name,
+        "brand_logo_mime": brand_logo_mime,
+        "brand_logo_base64": brand_logo_base64,
+        "custom_server_url": custom_server_url,
+        "server_logged_in": has_access || has_refresh,
+        "server_user_email": server_user_email,
         "currency_unit": currency_unit,
         "default_vat": default_vat,
         "last_sync_at": last_sync_at,

@@ -90,6 +90,13 @@ curl http://127.0.0.1:8080/api/v2/health
 
 Files: [docker-compose.yml](docker-compose.yml) · [.env.example](.env.example) · [deploy/postgres/01-init-roles.sh](deploy/postgres/01-init-roles.sh).
 
+## White-Label Branding (Name & Logo) & Custom Server URL
+
+- **Web Portal & Server API**: Open `http://127.0.0.1:8080/` (or your HTTPS domain) for the self-hosted, zero-CDN web portal with live **Brand Name + PNG/JPEG/WebP Logo** settings (`<= 256 KiB`; SVG rejected). Configure defaults via `BRAND_NAME`, `BRAND_LOGO_PATH`, or `BRAND_LOGO_BASE64` / `BRAND_LOGO_MIME`, or update at runtime via `PUT /api/v2/branding` (instance-wide) and `PUT /api/v2/businesses/branding` (per-business RLS override). Public read endpoints: `GET /api/v2/branding` and `GET /api/v2/branding/logo`. Exported PDF/XLSX/CSV report titles automatically use the effective brand name.
+- **Android & GPUI Desktop Apps**: Both clients let you enter and persist a **Custom Server URL** (any `https://` endpoint including custom ports/subpaths, plus `http://` strictly for loopback/RFC1918 LAN servers; Bearer tokens remain strictly in RAM), automatically fetch the server's brand name and logo, or customize branding locally.
+- **Server-Side Client Sync Tracking (`last_sync_at`)**: PostgreSQL tracks each device's authoritative UTC `last_sync_at`, `last_push_at`, `last_pull_at`, `last_server_seq`, and `lag_events` in RLS-protected `sync_clients` (`0008_sync_clients.sql`). Exposed via `GET /api/v2/sync/clients`, `GET /api/v2/sync/clients/me`, and `GET /api/v2/sync/clients/{device_id}` as well as `last_sync_at` on push/pull responses, the Web Portal, and Android Sync tab.
+- **Persistent Sessions (Zero Repeated Logins)**: The Web Portal uses rotating 30-day **`HttpOnly; SameSite=Strict`** refresh cookies (`/api/v2/auth/refresh`, zero `localStorage`), while Android and GPUI Desktop store session tokens strictly **inside the AES-256 encrypted SQLCipher vault** with automatic refresh rotation on expiry until explicit sign out.
+
 ## Manual CI & Release Builds
 
 Automatic builds on push, pull requests, tags, and schedules are **disabled** to avoid unwanted CI runs. Run any workflow manually from the repository **Actions** tab (or via the GitHub API `workflow_dispatch`):

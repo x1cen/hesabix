@@ -33,7 +33,9 @@ use hesabix_proto::accounting::{
 use hesabix_proto::payments::{
     PaymentGatewayDto, PaymentGatewayProvider, PaymentIntentDto, PaymentIntentStatus,
 };
-use hesabix_proto::sync::{ConflictReason, ConflictResolution, SyncConflictDto, SyncOpKind};
+use hesabix_proto::sync::{
+    ConflictReason, ConflictResolution, SyncClientStatusDto, SyncConflictDto, SyncOpKind,
+};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -3373,4 +3375,261 @@ pub async fn mark_payment_intent_status(
         .execute(tx.conn())
         .await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// White-label branding repositories (instance-wide & per-business RLS)
+// ---------------------------------------------------------------------------
+
+/// Stored branding row containing display name and optional raster logo bytes.
+#[derive(Debug, Clone)]
+pub struct BrandingRow {
+    /// Custom brand display name.
+    pub brand_name: String,
+    /// Validated MIME type (`image/png`, `image/jpeg`, or `image/webp`).
+    pub logo_mime: Option<String>,
+    /// Validated raster logo bytes.
+    pub logo_bytes: Option<Vec<u8>>,
+    /// Last update timestamp (UTC).
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Loads instance-wide branding from `instance_branding`, if configured.
+pub async fn get_instance_branding(pool: &sqlx::PgPool) -> Result<Option<BrandingRow>, DbError> {
+    let row = sqlx::query(
+        "SELECT brand_name, logo_mime, logo_bytes, updated_at
+         FROM instance_branding WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(r) => Ok(Some(BrandingRow {
+            brand_name: r.try_get("brand_name")?,
+            logo_mime: r.try_get("logo_mime")?,
+            logo_bytes: r.try_get("logo_bytes")?,
+            updated_at: r.try_get("updated_at")?,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// Upserts instance-wide branding on singleton row `id = 1`.
+pub async fn upsert_instance_branding(
+    pool: &sqlx::PgPool,
+    brand_name: &str,
+    logo: Option<(&str, &[u8])>,
+    keep_existing_logo: bool,
+) -> Result<BrandingRow, DbError> {
+    let logo_mime = logo.map(|(m, _)| m);
+    let logo_bytes = logo.map(|(_, b)| b);
+    let r = sqlx::query(
+        "INSERT INTO instance_branding (id, brand_name, logo_mime, logo_bytes, updated_at)
+         VALUES (1, $1, $2, $3, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+             brand_name = EXCLUDED.brand_name,
+             logo_mime = CASE WHEN $4 THEN instance_branding.logo_mime ELSE EXCLUDED.logo_mime END,
+             logo_bytes = CASE WHEN $4 THEN instance_branding.logo_bytes ELSE EXCLUDED.logo_bytes END,
+             updated_at = NOW()
+         RETURNING brand_name, logo_mime, logo_bytes, updated_at",
+    )
+    .bind(brand_name)
+    .bind(logo_mime)
+    .bind(logo_bytes)
+    .bind(keep_existing_logo)
+    .fetch_one(pool)
+    .await?;
+    Ok(BrandingRow {
+        brand_name: r.try_get("brand_name")?,
+        logo_mime: r.try_get("logo_mime")?,
+        logo_bytes: r.try_get("logo_bytes")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+/// Loads per-business branding override inside the active tenant RLS transaction.
+pub async fn get_business_branding(tx: &mut TenantTx<'_>) -> Result<Option<BrandingRow>, DbError> {
+    let row = sqlx::query(
+        "SELECT brand_name, logo_mime, logo_bytes, updated_at
+         FROM business_branding WHERE business_id = $1",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    match row {
+        Some(r) => Ok(Some(BrandingRow {
+            brand_name: r.try_get("brand_name")?,
+            logo_mime: r.try_get("logo_mime")?,
+            logo_bytes: r.try_get("logo_bytes")?,
+            updated_at: r.try_get("updated_at")?,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// Upserts per-business branding override inside the active tenant RLS transaction.
+pub async fn upsert_business_branding(
+    tx: &mut TenantTx<'_>,
+    brand_name: &str,
+    logo: Option<(&str, &[u8])>,
+    keep_existing_logo: bool,
+) -> Result<BrandingRow, DbError> {
+    let logo_mime = logo.map(|(m, _)| m);
+    let logo_bytes = logo.map(|(_, b)| b);
+    let r = sqlx::query(
+        "INSERT INTO business_branding (business_id, brand_name, logo_mime, logo_bytes, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (business_id) DO UPDATE SET
+             brand_name = EXCLUDED.brand_name,
+             logo_mime = CASE WHEN $5 THEN business_branding.logo_mime ELSE EXCLUDED.logo_mime END,
+             logo_bytes = CASE WHEN $5 THEN business_branding.logo_bytes ELSE EXCLUDED.logo_bytes END,
+             updated_at = NOW()
+         RETURNING brand_name, logo_mime, logo_bytes, updated_at",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(brand_name)
+    .bind(logo_mime)
+    .bind(logo_bytes)
+    .bind(keep_existing_logo)
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(BrandingRow {
+        brand_name: r.try_get("brand_name")?,
+        logo_mime: r.try_get("logo_mime")?,
+        logo_bytes: r.try_get("logo_bytes")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Per-client sync status / authoritative last_sync_at tracking (RLS-scoped)
+// ---------------------------------------------------------------------------
+
+/// Input heartbeat recorded whenever a client pushes, pulls, or bootstraps.
+#[derive(Debug, Clone)]
+pub struct SyncClientHeartbeat<'a> {
+    /// Client device UUIDv7.
+    pub device_id: DeviceId,
+    /// Authenticated caller user ID.
+    pub user_id: UserId,
+    /// Optional client label/short code.
+    pub client_name: Option<&'a str>,
+    /// Optional platform identifier (`android`, `linux`, `windows`, `macos`, `web`).
+    pub platform: Option<&'a str>,
+    /// Highest changelog sequence observed by the client in this sync exchange.
+    pub server_seq: i64,
+    /// Whether this heartbeat comes from a `/sync/push`.
+    pub is_push: bool,
+    /// Whether this heartbeat comes from a `/sync/pull` or `/sync/bootstrap`.
+    pub is_pull: bool,
+}
+
+/// Upserts a client device's authoritative server-side `last_sync_at` timestamp and returns it.
+pub async fn record_sync_client_heartbeat(
+    tx: &mut TenantTx<'_>,
+    hb: SyncClientHeartbeat<'_>,
+) -> Result<DateTime<Utc>, DbError> {
+    let last_sync_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO sync_clients (
+             business_id, device_id, user_id, client_name, platform,
+             last_sync_at, last_push_at, last_pull_at, last_server_seq, updated_at
+         )
+         VALUES (
+             $1, $2, $3, $4, $5,
+             NOW(),
+             CASE WHEN $6 THEN NOW() ELSE NULL END,
+             CASE WHEN $7 THEN NOW() ELSE NULL END,
+             GREATEST($8, 0),
+             NOW()
+         )
+         ON CONFLICT (business_id, device_id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             client_name = COALESCE(EXCLUDED.client_name, sync_clients.client_name),
+             platform = COALESCE(EXCLUDED.platform, sync_clients.platform),
+             last_sync_at = NOW(),
+             last_push_at = CASE WHEN $6 THEN NOW() ELSE sync_clients.last_push_at END,
+             last_pull_at = CASE WHEN $7 THEN NOW() ELSE sync_clients.last_pull_at END,
+             last_server_seq = GREATEST(sync_clients.last_server_seq, EXCLUDED.last_server_seq),
+             updated_at = NOW()
+         RETURNING last_sync_at",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(hb.device_id.as_uuid())
+    .bind(hb.user_id.as_uuid())
+    .bind(hb.client_name)
+    .bind(hb.platform)
+    .bind(hb.is_push)
+    .bind(hb.is_pull)
+    .bind(hb.server_seq)
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(last_sync_at)
+}
+
+/// Lists all synced client devices for the active business ordered by `last_sync_at DESC`.
+pub async fn list_sync_clients(tx: &mut TenantTx<'_>) -> Result<Vec<SyncClientStatusDto>, DbError> {
+    let head = head_seq(tx).await?;
+    let rows = sqlx::query(
+        "SELECT device_id, user_id, client_name, platform,
+                last_sync_at, last_push_at, last_pull_at, last_server_seq
+         FROM sync_clients
+         WHERE business_id = $1
+         ORDER BY last_sync_at DESC",
+    )
+    .bind(tx.business_id().as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let last_seq: i64 = r.try_get("last_server_seq")?;
+        let user_opt: Option<Uuid> = r.try_get("user_id")?;
+        out.push(SyncClientStatusDto {
+            device_id: DeviceId::from_uuid(r.try_get("device_id")?),
+            user_id: user_opt.map(UserId::from_uuid),
+            client_name: r.try_get("client_name")?,
+            platform: r.try_get("platform")?,
+            last_sync_at: r.try_get("last_sync_at")?,
+            last_push_at: r.try_get("last_push_at")?,
+            last_pull_at: r.try_get("last_pull_at")?,
+            last_server_seq: last_seq,
+            head_seq: head,
+            lag_events: (head - last_seq).max(0),
+        });
+    }
+    Ok(out)
+}
+
+/// Fetches a single client device's authoritative sync status inside the active tenant.
+pub async fn get_sync_client(
+    tx: &mut TenantTx<'_>,
+    device_id: DeviceId,
+) -> Result<Option<SyncClientStatusDto>, DbError> {
+    let head = head_seq(tx).await?;
+    let row = sqlx::query(
+        "SELECT device_id, user_id, client_name, platform,
+                last_sync_at, last_push_at, last_pull_at, last_server_seq
+         FROM sync_clients
+         WHERE business_id = $1 AND device_id = $2",
+    )
+    .bind(tx.business_id().as_uuid())
+    .bind(device_id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let last_seq: i64 = r.try_get("last_server_seq")?;
+    let user_opt: Option<Uuid> = r.try_get("user_id")?;
+    Ok(Some(SyncClientStatusDto {
+        device_id: DeviceId::from_uuid(r.try_get("device_id")?),
+        user_id: user_opt.map(UserId::from_uuid),
+        client_name: r.try_get("client_name")?,
+        platform: r.try_get("platform")?,
+        last_sync_at: r.try_get("last_sync_at")?,
+        last_push_at: r.try_get("last_push_at")?,
+        last_pull_at: r.try_get("last_pull_at")?,
+        last_server_seq: last_seq,
+        head_seq: head,
+        lag_events: (head - last_seq).max(0),
+    }))
 }

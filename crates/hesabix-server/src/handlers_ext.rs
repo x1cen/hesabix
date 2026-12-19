@@ -1903,13 +1903,14 @@ pub(crate) async fn export_trial_balance_handler(
     let rows = repos::trial_balance(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let total_dr: Decimal = rows.iter().map(|r| r.total_debit_base.value()).sum();
     let total_cr: Decimal = rows.iter().map(|r| r.total_credit_base.value()).sum();
     let table = ReportTable {
-        title: "Hesabix Trial Balance".to_owned(),
+        title: format!("{brand} — Trial Balance"),
         subtitle: format!(
             "Business {} | {}",
             tenant.ctx.business_id,
@@ -1964,11 +1965,12 @@ pub(crate) async fn export_pnl_handler(
     let pnl = repos::pnl_report(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let table = ReportTable {
-        title: "Hesabix Profit and Loss".to_owned(),
+        title: format!("{brand} — Profit and Loss"),
         subtitle: format!(
             "Business {} | {}",
             tenant.ctx.business_id,
@@ -2019,11 +2021,12 @@ pub(crate) async fn export_balance_sheet_handler(
     let bs = repos::balance_sheet_report(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let table = ReportTable {
-        title: "Hesabix Balance Sheet".to_owned(),
+        title: format!("{brand} — Balance Sheet"),
         subtitle: format!(
             "Business {} | {}",
             tenant.ctx.business_id,
@@ -2069,11 +2072,12 @@ pub(crate) async fn export_inventory_valuation_handler(
         .await
         .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let rep = compute_valuation_report(&mut tx, q.method, None).await?;
+    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let table = ReportTable {
-        title: format!("Inventory Valuation ({:?})", rep.method),
+        title: format!("{brand} — Inventory Valuation ({:?})", rep.method),
         subtitle: format!(
             "Business {} | {}",
             tenant.ctx.business_id,
@@ -2139,11 +2143,12 @@ pub(crate) async fn export_vat_summary_handler(
     let vat = repos::vat_period_summary(&mut tx, from, to)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let brand = crate::branding::resolve_effective_brand_name(&state, &mut tx).await;
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
     let table = ReportTable {
-        title: "Hesabix VAT Period Summary".to_owned(),
+        title: format!("{brand} — VAT Period Summary"),
         subtitle: format!("{from} to {to}"),
         headers: vec!["Metric".to_owned(), "Amount (Base)".to_owned()],
         numeric_columns: vec![false, true],

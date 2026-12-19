@@ -1,5 +1,6 @@
 //! All `/api/v2/*` REST, Sync, SSE, and OpenAPI routes.
 
+use crate::branding;
 use crate::error::AppError;
 use crate::extractors::{AuthUser, RequestMeta, Tenant};
 use crate::handlers_ext;
@@ -7,8 +8,9 @@ use crate::middleware::firewall_and_headers;
 use crate::state::AppState;
 use crate::sync_apply::apply_push_batch;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -20,9 +22,9 @@ use hesabix_auth::session::{create_session, rotate_session};
 use hesabix_core::entities::{AccountType, InventoryNegativePolicy, InventoryValuationMethod};
 use hesabix_core::hlc::Hlc;
 use hesabix_core::ids::{
-    AccountId, BankAccountId, CashRegisterId, CategoryId, CheckId, ConflictId, DocumentId,
-    FiscalYearId, PersonGroupId, PersonId, PettyCashId, ProductId, UserId, WarehouseDocumentId,
-    WarehouseId,
+    AccountId, BankAccountId, CashRegisterId, CategoryId, CheckId, ConflictId, DeviceId,
+    DocumentId, FiscalYearId, PersonGroupId, PersonId, PettyCashId, ProductId, UserId,
+    WarehouseDocumentId, WarehouseId,
 };
 use hesabix_core::inventory::{StockMovement, compute_kardex};
 use hesabix_core::invoice::{InvoiceInput, build_invoice_posting};
@@ -43,8 +45,8 @@ use hesabix_proto::auth::{
 };
 use hesabix_proto::envelope::{ApiSuccess, PageRequest};
 use hesabix_proto::sync::{
-    ResolveConflictRequest, SyncBootstrapResponse, SyncConflictDto, SyncPullResponse,
-    SyncPushRequest, SyncPushResponse,
+    ResolveConflictRequest, SyncBootstrapResponse, SyncClientStatusDto, SyncConflictDto,
+    SyncPullResponse, SyncPushRequest, SyncPushResponse,
 };
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -110,10 +112,13 @@ use utoipa::OpenApi;
         hesabix_proto::payments::PaymentIntentDto,
         hesabix_proto::payments::InitiatePaymentRequest,
         hesabix_proto::payments::PaymentCallbackResultDto,
+        hesabix_proto::branding::BrandingDto,
+        hesabix_proto::branding::UpdateBrandingRequest,
         SyncPushRequest,
         SyncPushResponse,
         SyncPullResponse,
         SyncBootstrapResponse,
+        SyncClientStatusDto,
         SyncConflictDto,
         ResolveConflictRequest,
     ))
@@ -124,6 +129,12 @@ pub struct ApiDoc;
 pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
     let v2 = Router::new()
         .route("/health", get(health_handler))
+        .route(
+            "/branding",
+            get(branding::get_instance_branding_handler)
+                .put(branding::update_instance_branding_handler),
+        )
+        .route("/branding/logo", get(branding::get_instance_logo_handler))
         .route("/auth/register", post(register_handler))
         .route("/auth/login", post(login_handler))
         .route("/auth/refresh", post(refresh_handler))
@@ -136,6 +147,15 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
             get(list_businesses_handler).post(create_business_handler),
         )
         .route("/businesses/dashboard", get(dashboard_handler))
+        .route(
+            "/businesses/branding",
+            get(branding::get_business_branding_handler)
+                .put(branding::update_business_branding_handler),
+        )
+        .route(
+            "/businesses/branding/logo",
+            get(branding::get_business_logo_handler),
+        )
         .route(
             "/fiscal-years",
             get(list_fiscal_years_handler).post(create_fiscal_year_handler),
@@ -324,6 +344,9 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
         .route("/sync/push", post(sync_push_handler))
         .route("/sync/pull", get(sync_pull_handler))
         .route("/sync/bootstrap", post(sync_bootstrap_handler))
+        .route("/sync/clients", get(list_sync_clients_handler))
+        .route("/sync/clients/me", get(get_my_sync_status_handler))
+        .route("/sync/clients/{device_id}", get(get_sync_client_handler))
         .route("/sync/conflicts", get(list_conflicts_handler))
         .route(
             "/sync/conflicts/{id}/resolve",
@@ -333,6 +356,11 @@ pub fn build_router(state: AppState, max_body_bytes: usize) -> Router {
         .route("/plugins", get(list_plugins_handler));
 
     Router::new()
+        .route("/", get(branding::web_portal_html_handler))
+        .route(
+            "/assets/web-portal.js",
+            get(branding::web_portal_js_handler),
+        )
         .nest("/api/v2", v2)
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
         .layer(TimeoutLayer::with_status_code(
@@ -357,12 +385,71 @@ async fn health_handler(meta: RequestMeta) -> Json<ApiSuccess<HealthResponse>> {
     ))
 }
 
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
+}
+
+fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=')
+            && k.trim() == name
+            && !v.trim().is_empty()
+        {
+            return Some(v.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn append_auth_cookies(
+    headers: &mut HeaderMap,
+    refresh_token: &str,
+    device_id: DeviceId,
+    secure: bool,
+) {
+    let sec_attr = if secure { "; Secure" } else { "" };
+    let rt_val = format!(
+        "hesabix_rt={refresh_token}; HttpOnly; SameSite=Strict; Path=/api/v2/auth; Max-Age=2592000{sec_attr}"
+    );
+    let dev_val = format!(
+        "hesabix_dev={device_id}; HttpOnly; SameSite=Strict; Path=/api/v2/auth; Max-Age=2592000{sec_attr}"
+    );
+    if let Ok(v) = HeaderValue::from_str(&rt_val) {
+        headers.append(header::SET_COOKIE, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&dev_val) {
+        headers.append(header::SET_COOKIE, v);
+    }
+}
+
+fn append_clear_auth_cookies(headers: &mut HeaderMap, secure: bool) {
+    let sec_attr = if secure { "; Secure" } else { "" };
+    for name in ["hesabix_rt", "hesabix_dev"] {
+        let val =
+            format!("{name}=; HttpOnly; SameSite=Strict; Path=/api/v2/auth; Max-Age=0{sec_attr}");
+        if let Ok(v) = HeaderValue::from_str(&val) {
+            headers.append(header::SET_COOKIE, v);
+        }
+    }
+}
+
 #[utoipa::path(post, path = "/api/v2/auth/register", request_body = RegisterRequest, responses((status = 201, body = TokenPairResponse)))]
 async fn register_handler(
     State(state): State<AppState>,
     meta: RequestMeta,
+    headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
-) -> Result<(StatusCode, Json<ApiSuccess<TokenPairResponse>>), AppError> {
+) -> Result<Response, AppError> {
     if req.password.chars().count() < 8 {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
@@ -406,12 +493,12 @@ async fn register_handler(
         .sign_access_token(user.id, fam, req.device_id)
         .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
 
-    Ok((
+    let mut resp = (
         StatusCode::CREATED,
         Json(ApiSuccess::new(
             TokenPairResponse {
                 access_token: access,
-                refresh_token: rt,
+                refresh_token: rt.clone(),
                 token_type: "Bearer".to_owned(),
                 expires_in_secs: ACCESS_TOKEN_TTL_SECS,
                 user: UserSummaryDto {
@@ -425,15 +512,24 @@ async fn register_handler(
             },
             meta.request_id,
         )),
-    ))
+    )
+        .into_response();
+    append_auth_cookies(
+        resp.headers_mut(),
+        &rt,
+        req.device_id,
+        is_https_request(&headers),
+    );
+    Ok(resp)
 }
 
 #[utoipa::path(post, path = "/api/v2/auth/login", request_body = LoginRequest, responses((status = 200, body = TokenPairResponse)))]
 async fn login_handler(
     State(state): State<AppState>,
     meta: RequestMeta,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
-) -> Result<Json<ApiSuccess<TokenPairResponse>>, AppError> {
+) -> Result<Response, AppError> {
     let user = repos::find_user_by_identifier(&state.db, &req.identifier)
         .await
         .map_err(|e| AppError::from_db(e, &meta.request_id, meta.locale))?
@@ -468,10 +564,10 @@ async fn login_handler(
         .jwt
         .sign_access_token(user.id, fam, req.device_id)
         .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
-    Ok(Json(ApiSuccess::new(
+    let mut resp = Json(ApiSuccess::new(
         TokenPairResponse {
             access_token: access,
-            refresh_token: rt,
+            refresh_token: rt.clone(),
             token_type: "Bearer".to_owned(),
             expires_in_secs: ACCESS_TOKEN_TTL_SECS,
             user: UserSummaryDto {
@@ -484,16 +580,62 @@ async fn login_handler(
             },
         },
         meta.request_id,
-    )))
+    ))
+    .into_response();
+    append_auth_cookies(
+        resp.headers_mut(),
+        &rt,
+        req.device_id,
+        is_https_request(&headers),
+    );
+    Ok(resp)
 }
 
 #[utoipa::path(post, path = "/api/v2/auth/refresh", request_body = RefreshRequest, responses((status = 200, body = TokenPairResponse)))]
 async fn refresh_handler(
     State(state): State<AppState>,
     meta: RequestMeta,
-    Json(req): Json<RefreshRequest>,
-) -> Result<Json<ApiSuccess<TokenPairResponse>>, AppError> {
-    let (uid, fam, new_rt) = rotate_session(&state.db, &req.refresh_token, req.device_id)
+    headers: HeaderMap,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<Response, AppError> {
+    let val = body.map(|Json(v)| v);
+    let refresh_token = val
+        .as_ref()
+        .and_then(|v| v.get("refresh_token").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| extract_cookie(&headers, "hesabix_rt"))
+        .ok_or_else(|| {
+            AppError::from_auth(
+                hesabix_auth::AuthError::InvalidToken,
+                &meta.request_id,
+                meta.locale,
+            )
+        })?;
+    let dev_raw = val
+        .as_ref()
+        .and_then(|v| v.get("device_id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| extract_cookie(&headers, "hesabix_dev"))
+        .ok_or_else(|| {
+            AppError::from_auth(
+                hesabix_auth::AuthError::InvalidToken,
+                &meta.request_id,
+                meta.locale,
+            )
+        })?;
+    let device_id: DeviceId = dev_raw.parse().map_err(|_| {
+        AppError::from_auth(
+            hesabix_auth::AuthError::InvalidToken,
+            &meta.request_id,
+            meta.locale,
+        )
+    })?;
+
+    let (uid, fam, new_rt) = rotate_session(&state.db, &refresh_token, device_id)
         .await
         .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
     let user = repos::find_user_by_id(&state.db, uid)
@@ -508,12 +650,12 @@ async fn refresh_handler(
         })?;
     let access = state
         .jwt
-        .sign_access_token(uid, fam, req.device_id)
+        .sign_access_token(uid, fam, device_id)
         .map_err(|e| AppError::from_auth(e, &meta.request_id, meta.locale))?;
-    Ok(Json(ApiSuccess::new(
+    let mut resp = Json(ApiSuccess::new(
         TokenPairResponse {
             access_token: access,
-            refresh_token: new_rt,
+            refresh_token: new_rt.clone(),
             token_type: "Bearer".to_owned(),
             expires_in_secs: ACCESS_TOKEN_TTL_SECS,
             user: UserSummaryDto {
@@ -526,7 +668,15 @@ async fn refresh_handler(
             },
         },
         meta.request_id,
-    )))
+    ))
+    .into_response();
+    append_auth_cookies(
+        resp.headers_mut(),
+        &new_rt,
+        device_id,
+        is_https_request(&headers),
+    );
+    Ok(resp)
 }
 
 async fn create_api_key_handler(
@@ -959,7 +1109,8 @@ async fn sync_push_handler(
     tenant: Tenant,
     Json(req): Json<SyncPushRequest>,
 ) -> Result<Json<ApiSuccess<SyncPushResponse>>, AppError> {
-    let res = apply_push_batch(
+    let dev_id = req.device_id;
+    let mut res = apply_push_batch(
         &state,
         &tenant.ctx,
         req,
@@ -967,6 +1118,29 @@ async fn sync_push_handler(
         tenant.meta.locale,
     )
     .await?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let synced_at = repos::record_sync_client_heartbeat(
+        &mut tx,
+        repos::SyncClientHeartbeat {
+            device_id: dev_id,
+            user_id: tenant.ctx.user_id,
+            client_name: tenant.client_name.as_deref(),
+            platform: tenant.client_platform.as_deref(),
+            server_seq: res.head_seq,
+            is_push: true,
+            is_pull: false,
+        },
+    )
+    .await
+    .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    res.last_sync_at = Some(synced_at);
     Ok(Json(ApiSuccess::new(res, tenant.meta.request_id)))
 }
 
@@ -974,6 +1148,7 @@ async fn sync_push_handler(
 struct PullQuery {
     after_seq: Option<i64>,
     limit: Option<i64>,
+    device_id: Option<DeviceId>,
 }
 
 #[utoipa::path(get, path = "/api/v2/sync/pull", responses((status = 200, body = SyncPullResponse)))]
@@ -991,6 +1166,26 @@ async fn sync_pull_handler(
         sync_changelog::pull_events(&mut tx, q.after_seq.unwrap_or(0), q.limit.unwrap_or(500))
             .await
             .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let last_sync_at = if let Some(dev_id) = q.device_id.or(tenant.device_id) {
+        Some(
+            repos::record_sync_client_heartbeat(
+                &mut tx,
+                repos::SyncClientHeartbeat {
+                    device_id: dev_id,
+                    user_id: tenant.ctx.user_id,
+                    client_name: tenant.client_name.as_deref(),
+                    platform: tenant.client_platform.as_deref(),
+                    server_seq: next_seq,
+                    is_push: false,
+                    is_pull: true,
+                },
+            )
+            .await
+            .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?,
+        )
+    } else {
+        None
+    };
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -1000,6 +1195,7 @@ async fn sync_pull_handler(
             next_seq,
             has_more,
             server_time: Utc::now(),
+            last_sync_at,
         },
         tenant.meta.request_id,
     )))
@@ -1017,6 +1213,22 @@ async fn sync_bootstrap_handler(
     let (snapshot_seq, collections) = repos::bootstrap_snapshot(&mut tx)
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    if let Some(dev_id) = tenant.device_id {
+        let _ = repos::record_sync_client_heartbeat(
+            &mut tx,
+            repos::SyncClientHeartbeat {
+                device_id: dev_id,
+                user_id: tenant.ctx.user_id,
+                client_name: tenant.client_name.as_deref(),
+                platform: tenant.client_platform.as_deref(),
+                server_seq: snapshot_seq,
+                is_push: false,
+                is_pull: true,
+            },
+        )
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    }
     tx.commit()
         .await
         .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
@@ -1029,6 +1241,97 @@ async fn sync_bootstrap_handler(
         },
         tenant.meta.request_id,
     )))
+}
+
+async fn list_sync_clients_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<Vec<SyncClientStatusDto>>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::ManageSync)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let list = repos::list_sync_clients(&mut tx)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(list, tenant.meta.request_id)))
+}
+
+async fn get_my_sync_status_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+) -> Result<Json<ApiSuccess<SyncClientStatusDto>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::Join)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let Some(dev_id) = tenant.device_id else {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "DEVICE_ID_REQUIRED",
+            hesabix_proto::i18n::MessageKey::ValidationError,
+            "device ID is required (JWT dev claim or X-Device-Id header)",
+            &tenant.meta.request_id,
+            tenant.meta.locale,
+        ));
+    };
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let item = repos::get_sync_client(&mut tx, dev_id)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?
+        .ok_or_else(|| {
+            AppError::from_db(
+                hesabix_db_pg::DbError::NotFound("client device has not synced yet".to_owned()),
+                &tenant.meta.request_id,
+                tenant.meta.locale,
+            )
+        })?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(item, tenant.meta.request_id)))
+}
+
+async fn get_sync_client_handler(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path(device_id): Path<DeviceId>,
+) -> Result<Json<ApiSuccess<SyncClientStatusDto>>, AppError> {
+    tenant
+        .ctx
+        .require(PermissionFlag::Join)
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let mut tx = tenant
+        .ctx
+        .begin_tx(&state.db)
+        .await
+        .map_err(|e| AppError::from_auth(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    let item = repos::get_sync_client(&mut tx, device_id)
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?
+        .ok_or_else(|| {
+            AppError::from_db(
+                hesabix_db_pg::DbError::NotFound("client device not found".to_owned()),
+                &tenant.meta.request_id,
+                tenant.meta.locale,
+            )
+        })?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from_db(e, &tenant.meta.request_id, tenant.meta.locale))?;
+    Ok(Json(ApiSuccess::new(item, tenant.meta.request_id)))
 }
 
 async fn list_conflicts_handler(
@@ -1159,16 +1462,20 @@ async fn me_handler(
 async fn logout_handler(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<ApiSuccess<serde_json::Value>>, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     if let Some(fam) = auth.session_family_id {
         repos::revoke_refresh_family(&state.db, fam)
             .await
             .map_err(|e| AppError::from_db(e, &auth.meta.request_id, auth.meta.locale))?;
     }
-    Ok(Json(ApiSuccess::new(
+    let mut resp = Json(ApiSuccess::new(
         serde_json::json!({ "logged_out": true }),
         auth.meta.request_id,
-    )))
+    ))
+    .into_response();
+    append_clear_auth_cookies(resp.headers_mut(), is_https_request(&headers));
+    Ok(resp)
 }
 
 async fn list_businesses_handler(

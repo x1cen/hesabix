@@ -91,6 +91,7 @@ impl SyncTransport for MockServer {
                 outcomes,
                 server_time: chrono::Utc::now(),
                 head_seq: *seq,
+                last_sync_at: Some(chrono::Utc::now()),
             })
         })
     }
@@ -116,6 +117,7 @@ impl SyncTransport for MockServer {
                 next_seq,
                 has_more: false,
                 server_time: chrono::Utc::now(),
+                last_sync_at: Some(chrono::Utc::now()),
             })
         })
     }

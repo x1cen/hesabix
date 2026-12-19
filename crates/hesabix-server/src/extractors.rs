@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use hesabix_auth::api_key::verify_api_key;
 use hesabix_auth::{AuthError, AuthPrincipal, TenantContext, resolve_tenant_context};
-use hesabix_core::ids::{BusinessId, SessionFamilyId};
+use hesabix_core::ids::{BusinessId, DeviceId, SessionFamilyId};
 use hesabix_proto::i18n::Locale;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -53,6 +53,8 @@ pub struct AuthUser {
     pub principal: AuthPrincipal,
     /// Session family ID when authenticated via JWT (used by `/auth/logout`).
     pub session_family_id: Option<SessionFamilyId>,
+    /// Bound client device ID when authenticated via JWT.
+    pub device_id: Option<DeviceId>,
     /// Request metadata.
     pub meta: RequestMeta,
 }
@@ -81,6 +83,7 @@ impl FromRequestParts<AppState> for AuthUser {
                     mcp_pinned_business_id: verified.pinned_business_id,
                 },
                 session_family_id: None,
+                device_id: None,
                 meta,
             });
         }
@@ -106,9 +109,23 @@ impl FromRequestParts<AppState> for AuthUser {
                 mcp_pinned_business_id: None,
             },
             session_family_id: Some(claims.sid),
+            device_id: Some(claims.dev),
             meta,
         })
     }
+}
+
+fn sanitize_client_header(headers: &HeaderMap, name: &str, max_len: usize) -> Option<String> {
+    let raw = headers.get(name)?.to_str().ok()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max_len)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Verified multi-tenant authorization extractor binding `X-Business-ID` (or MCP pin).
@@ -116,6 +133,12 @@ impl FromRequestParts<AppState> for AuthUser {
 pub struct Tenant {
     /// Verified tenant context.
     pub ctx: TenantContext,
+    /// Client device ID from `X-Device-Id` header or JWT `dev` claim.
+    pub device_id: Option<DeviceId>,
+    /// Optional human-readable client name from `X-Client-Name`.
+    pub client_name: Option<String>,
+    /// Optional platform identifier from `X-Client-Platform`.
+    pub client_platform: Option<String>,
     /// Request metadata.
     pub meta: RequestMeta,
 }
@@ -128,6 +151,15 @@ impl FromRequestParts<AppState> for Tenant {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let auth = AuthUser::from_request_parts(parts, state).await?;
+        let device_id = parts
+            .headers
+            .get("x-device-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .and_then(|s| DeviceId::from_str(s).ok())
+            .or(auth.device_id);
+        let client_name = sanitize_client_header(&parts.headers, "x-client-name", 120);
+        let client_platform = sanitize_client_header(&parts.headers, "x-client-platform", 32);
         let requested_biz = match parts
             .headers
             .get("x-business-id")
@@ -149,6 +181,9 @@ impl FromRequestParts<AppState> for Tenant {
             .map_err(|e| AppError::from_auth(e, &auth.meta.request_id, auth.meta.locale))?;
         Ok(Self {
             ctx,
+            device_id,
+            client_name,
+            client_platform,
             meta: auth.meta,
         })
     }

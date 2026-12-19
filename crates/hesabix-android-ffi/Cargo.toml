@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 hesabix-app.workspace = true
 hesabix-core.workspace = true

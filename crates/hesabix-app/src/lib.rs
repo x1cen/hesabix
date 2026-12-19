@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod branding;
 pub mod lock;
 pub mod security;
 #[cfg(feature = "desktop-ui")]
